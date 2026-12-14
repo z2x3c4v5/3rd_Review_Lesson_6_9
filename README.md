@@ -1,5 +1,7 @@
 # 🎒 3학년 6~9단원 주요표현 보드게임 with Writing
 
+▶ 게임 바로가기: https://z2x3c4v5.github.io/3rd_Review_Lesson_6_9/
+
 `3rd_Review_6_8_` 보드게임과 같은 형식(React + Vite + Tailwind)에 **9단원 색깔**을 더해 6~9단원을 한 번에 복습하는 보드게임입니다.
 
 | 단원 | 주요 표현 | 칸 수(표현) |
