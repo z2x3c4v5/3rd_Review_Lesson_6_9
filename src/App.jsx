@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 // =================================================================
 //  ✏️ 여기만 채우면 됩니다 — 단원별 표현 + 이미지
@@ -79,31 +79,35 @@ const TOTAL_EXPRESSIONS = Object.values(UNIT_POOLS).reduce((s, p) => s + p.lengt
 // 표현마다 고유 키(이미지 경로) — 별 스티커 저장/조회에 사용
 const exprKey = (cell) => cell.image || `${cell.unit || ''}:${cell.answer}`;
 
-// 보드 배치 틀: START + 일반칸 30 + 액션칸 4 + FINISH = 36칸 (6×6)
-// (칸 번호·이동 로직은 그대로 — 화면 배치(뱀 모양)만 CSS grid로 바뀝니다)
-const BOARD_LAYOUT = [
-  { type: 'start', label: 'START' },
-  ...Array(10).fill({ type: 'content' }),
-  { type: 'action', action: 'forward2', label: '앞으로\n2칸 🚀' },
-  ...Array(2).fill({ type: 'content' }),
-  { type: 'action', action: 'rest', label: '한 번\n쉬기 💤' },
-  ...Array(3).fill({ type: 'content' }),
-  { type: 'action', action: 'back2', label: '뒤로\n2칸 🍌' },
-  ...Array(7).fill({ type: 'content' }),
-  { type: 'action', action: 'forward2', label: '앞으로\n2칸 🚀' },
-  ...Array(8).fill({ type: 'content' }),
-  { type: 'finish', label: 'FINISH' },
-];
-
-// 🪜 사다리(아래 칸 → 위 칸) / 🛝 미끄럼틀(위 칸 → 아래 칸) — 칸 번호
-//  · 사다리 아래 칸에 멈추면 위 칸으로 올라가고, 미끄럼틀 꼭대기에 멈추면 아래 칸으로 내려가요.
-//  · 위아래 줄의 같은 칸끼리 짧게 이어서 그림을 가리지 않게 했어요. 찬스칸(11·14·18·26)·START·FINISH 와는 겹치지 않아요.
+// 사다리(→ 앞으로 점프) / 미끄럼틀(→ 뒤로 미끄러짐) — 칸 번호
+//  · 사다리 칸에 멈추면 적힌 칸으로 쭉 올라가고, 미끄럼틀 칸에 멈추면 적힌 칸으로 내려가요.
+//  · 보드 위에 선을 긋지 않고, 사다리·미끄럼틀을 그림이 있는 '특별 칸'으로 만들었어요.
+//  · 바로 위/아래 줄의 칸과 이어져 있어요. 찬스칸(11·14·18·26)·START·FINISH 와는 겹치지 않아요.
 const LADDERS = { 1: 10, 13: 22, 27: 32 };
 const SLIDES = { 8: 3, 28: 19, 34: 25 };
+const LADDER_IMG = 'images/ladder.png';
+const SLIDE_IMG = 'images/slide.png';
 // 잡혔을 때 뒤로 가는 칸 수
 const CATCH_BACK = 3;
 
-const CONTENT_SLOTS = BOARD_LAYOUT.filter((c) => c.type === 'content').length; // 30
+// 보드 배치 틀: START + 그림칸 24 + 찬스칸 4 + 사다리 3 + 미끄럼틀 3 + FINISH = 36칸 (6×6)
+const BOARD_SIZE = 36;
+const ACTION_CELLS = {
+  11: { action: 'forward2', label: '앞으로\n2칸 🚀' },
+  14: { action: 'rest', label: '한 번\n쉬기 💤' },
+  18: { action: 'back2', label: '뒤로\n2칸 🍌' },
+  26: { action: 'forward2', label: '앞으로\n2칸 🚀' },
+};
+const BOARD_LAYOUT = Array.from({ length: BOARD_SIZE }, (_, i) => {
+  if (i === 0) return { type: 'start', label: 'START' };
+  if (i === BOARD_SIZE - 1) return { type: 'finish', label: 'FINISH' };
+  if (ACTION_CELLS[i]) return { type: 'action', ...ACTION_CELLS[i] };
+  if (LADDERS[i] !== undefined) return { type: 'ladder', to: LADDERS[i] };
+  if (SLIDES[i] !== undefined) return { type: 'slide', to: SLIDES[i] };
+  return { type: 'content' };
+});
+
+const CONTENT_SLOTS = BOARD_LAYOUT.filter((c) => c.type === 'content').length; // 24
 
 // 단원별 배지(글자) 색 — 파스텔 계열
 const UNIT_COLORS = {
@@ -166,8 +170,8 @@ const pickForUnit = (pool, n, rand) => {
   return shuffle(result.slice(0, n), rand);
 };
 
-// 선택한 단원들로 30개 일반칸을 자동 균등 배분해 보드를 생성
-//  - 4개=단원당 7~8칸, 3개=10칸, 2개=15칸 (남는 칸은 앞쪽 단원에 1칸씩 더)
+// 선택한 단원들로 24개 그림칸을 자동 균등 배분해 보드를 생성
+//  - 4개=단원당 6칸, 3개=8칸, 2개=12칸
 const buildBoard = (selectedUnits) => {
   const units = (selectedUnits && selectedUnits.length ? selectedUnits : ALL_UNITS).filter(
     (u) => UNIT_POOLS[u],
@@ -525,39 +529,6 @@ export default function App() {
   const [practiceResult, setPracticeResult] = useState(null); // { target, accuracy, passed, status }
   const previewRecRef = useRef(null);
 
-  // --- 사다리·미끄럼틀 그리기: 칸 위치를 재서 SVG 로 연결 ---
-  const boardRef = useRef(null);
-  const cellRefs = useRef([]);
-  const [links, setLinks] = useState([]);
-
-  useLayoutEffect(() => {
-    const measure = () => {
-      const box = boardRef.current?.getBoundingClientRect();
-      if (!box) return;
-      const center = (i) => {
-        const r = cellRefs.current[i]?.getBoundingClientRect();
-        return r ? { x: r.left - box.left + r.width / 2, y: r.top - box.top + r.height / 2 } : null;
-      };
-      const out = [];
-      const add = (type, from, to) => {
-        const a = center(Number(from));
-        const b = center(to);
-        if (a && b) out.push({ type, a, b, key: `${type}${from}` });
-      };
-      Object.entries(LADDERS).forEach(([f, t]) => add('ladder', f, t));
-      Object.entries(SLIDES).forEach(([f, t]) => add('slide', f, t));
-      setLinks(out);
-    };
-    measure();
-    window.addEventListener('resize', measure);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-    if (ro && boardRef.current) ro.observe(boardRef.current);
-    return () => {
-      window.removeEventListener('resize', measure);
-      if (ro) ro.disconnect();
-    };
-  }, [board]);
-
   // --- 마이크 오류 방지 로직 ---
   const recognitionRef = useRef(null);
   const currentTaskRef = useRef(null);
@@ -867,15 +838,15 @@ export default function App() {
 
     if (action === 'ladder') {
       return {
-        emoji: '🪜',
-        title: isMe ? '사다리 타고 올라가요! 🪜' : '앗, AI가 사다리를 탔어요! 🪜',
+        img: LADDER_IMG,
+        title: isMe ? '사다리 타고 올라가요! ⬆️' : '앗, AI가 사다리를 탔어요! ⬆️',
         desc: `${actionPopup.pos}번 칸 → ${actionPopup.to}번 칸으로 쭉 올라갑니다!`,
         color: 'text-green-600 bg-green-50 border-green-400',
       };
     } else if (action === 'slide') {
       return {
-        emoji: '🛝',
-        title: isMe ? '으악, 미끄럼틀! 🛝' : '휴, AI가 미끄러졌어요! 🛝',
+        img: SLIDE_IMG,
+        title: isMe ? '으악, 미끄럼틀! ⬇️' : '휴, AI가 미끄러졌어요! ⬇️',
         desc: `${actionPopup.pos}번 칸 → ${actionPopup.to}번 칸으로 슝~ 내려갑니다!`,
         color: 'text-red-500 bg-red-50 border-red-400',
       };
@@ -1558,7 +1529,6 @@ export default function App() {
       )}
 
       <div
-        ref={boardRef}
         className={`w-full max-w-6xl p-6 md:p-12 rounded-[3rem] shadow-[0_30px_60px_-15px_rgba(0,0,0,0.6)] grid gap-3 md:gap-5 relative z-10 border-[14px] border-[#a0703c] bg-gradient-to-br from-lime-50 to-emerald-100 overflow-visible ${gameState === 'lobby' ? 'mb-24' : ''}`}
         style={{ gridTemplateColumns: `repeat(${BOARD_COLS}, minmax(0, 1fr))` }}
       >
@@ -1567,49 +1537,6 @@ export default function App() {
         <div className="absolute -top-5 -right-4 text-4xl md:text-5xl select-none pointer-events-none rotate-[12deg] z-20">⭐</div>
         <div className="absolute -bottom-5 -left-4 text-4xl md:text-5xl select-none pointer-events-none z-20">🖍️</div>
         <div className="absolute -bottom-5 -right-4 text-4xl md:text-5xl select-none pointer-events-none z-20">📓</div>
-
-        {/* 🪜 사다리 · 🛝 미끄럼틀 (칸 위에 반투명으로) */}
-        <svg className="absolute inset-0 w-full h-full pointer-events-none z-[15] overflow-visible">
-          {links.map(({ type, a, b, key }) => {
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const len = Math.hypot(dx, dy) || 1;
-            const nx = -dy / len;
-            const ny = dx / len;
-            if (type === 'ladder') {
-              const w = 11;
-              const rungs = Math.max(3, Math.floor(len / 30));
-              return (
-                <g key={key} opacity="0.82">
-                  {[-1, 1].map((sgn) => (
-                    <line key={sgn} x1={a.x + nx * w * sgn} y1={a.y + ny * w * sgn} x2={b.x + nx * w * sgn} y2={b.y + ny * w * sgn}
-                      stroke="#92400e" strokeWidth="7" strokeLinecap="round" />
-                  ))}
-                  {Array.from({ length: rungs }, (_, i) => {
-                    const t = (i + 0.5) / rungs;
-                    const cx = a.x + dx * t;
-                    const cy = a.y + dy * t;
-                    return (
-                      <line key={i} x1={cx - nx * w} y1={cy - ny * w} x2={cx + nx * w} y2={cy + ny * w}
-                        stroke="#d97706" strokeWidth="5" strokeLinecap="round" />
-                    );
-                  })}
-                </g>
-              );
-            }
-            // 미끄럼틀: 구불구불한 곡선
-            const mx = (a.x + b.x) / 2 + nx * 28;
-            const my = (a.y + b.y) / 2 + ny * 28;
-            const d = `M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`;
-            return (
-              <g key={key} opacity="0.8">
-                <path d={d} fill="none" stroke="#be123c" strokeWidth="20" strokeLinecap="round" />
-                <path d={d} fill="none" stroke="#fb7185" strokeWidth="11" strokeLinecap="round" />
-                <path d={d} fill="none" stroke="#ffe4e6" strokeWidth="3" strokeLinecap="round" strokeDasharray="2 12" />
-              </g>
-            );
-          })}
-        </svg>
 
         {board.map((cell, idx) => {
           const isPlayerHere = playerPos === idx;
@@ -1642,12 +1569,15 @@ export default function App() {
                   ? 'bg-green-100 border-green-400'
                   : 'bg-red-100 border-red-400';
             cellStyle = `${baseStyle} ${actionColor} border-[3px] border-dashed`;
+          } else if (cell.type === 'ladder') {
+            cellStyle = `${baseStyle} bg-gradient-to-b from-lime-100 to-green-200 border-[3px] border-green-500 shadow-[0_6px_0_0_#16a34a]`;
+          } else if (cell.type === 'slide') {
+            cellStyle = `${baseStyle} bg-gradient-to-b from-orange-100 to-rose-200 border-[3px] border-rose-400 shadow-[0_6px_0_0_#e11d48]`;
           }
 
           return (
             <div
               key={idx}
-              ref={(el) => { cellRefs.current[idx] = el; }}
               className={cellStyle}
               style={{ gridColumnStart: col, gridRowStart: row }}
               onClick={() => handleCellClick(cell)}
@@ -1704,15 +1634,21 @@ export default function App() {
                 </>
               )}
 
-              {LADDERS[idx] !== undefined && (
-                <div className="absolute -bottom-3 left-1 z-30 bg-green-600 text-white text-[9px] md:text-xs font-black px-1.5 md:px-2 py-0.5 rounded-full border-2 border-white shadow whitespace-nowrap">
-                  🪜 ↑{LADDERS[idx]}
-                </div>
-              )}
-              {SLIDES[idx] !== undefined && (
-                <div className="absolute -bottom-3 left-1 z-30 bg-rose-600 text-white text-[9px] md:text-xs font-black px-1.5 md:px-2 py-0.5 rounded-full border-2 border-white shadow whitespace-nowrap">
-                  🛝 ↓{SLIDES[idx]}
-                </div>
+              {(cell.type === 'ladder' || cell.type === 'slide') && (
+                <>
+                  <CellImage
+                    src={cell.type === 'ladder' ? LADDER_IMG : SLIDE_IMG}
+                    alt={cell.type === 'ladder' ? '사다리' : '미끄럼틀'}
+                    fallbackEmoji={cell.type === 'ladder' ? '⬆️' : '⬇️'}
+                    className="w-[64px] h-[64px] md:w-24 md:h-24 object-contain drop-shadow-md"
+                    fallbackClass="text-4xl md:text-6xl"
+                  />
+                  <div
+                    className={`mt-1 text-[10px] md:text-sm font-black px-2 py-0.5 rounded-full text-white border-2 border-white shadow whitespace-nowrap ${cell.type === 'ladder' ? 'bg-green-600' : 'bg-rose-500'}`}
+                  >
+                    {cell.type === 'ladder' ? `사다리 ▶ ${cell.to}번` : `미끄럼틀 ▶ ${cell.to}번`}
+                  </div>
+                </>
               )}
 
               {cell.type === 'action' && (
@@ -1779,7 +1715,7 @@ export default function App() {
                 { n: '1', c: 'bg-sky-100 border-sky-300 text-sky-800', t: '그림 칸을 눌러 질문·대답을 듣고 따라 말해요.' },
                 { n: '2', c: 'bg-cyan-100 border-cyan-300 text-cyan-800', t: '🎤 질문·대답을 직접 녹음하면 정확도(%)를 알려줘요.' },
                 { n: '3', c: 'bg-teal-100 border-teal-300 text-teal-800', t: '게임 시작! 주사위를 굴려 도착한 칸의 문장을 말해요.' },
-                { n: '🪜', c: 'bg-green-100 border-green-300 text-green-800', t: '사다리 아래 칸에 멈추면 위로 쭉! 🛝 미끄럼틀 꼭대기에 멈추면 아래로 슝~' },
+                { n: '⬆️', c: 'bg-green-100 border-green-300 text-green-800', t: '초록 사다리 칸에 멈추면 적힌 칸으로 쭉 올라가요! 빨간 미끄럼틀 칸에 멈추면 적힌 칸으로 슝~ 내려가요.' },
                 { n: '🏁', c: 'bg-rose-100 border-rose-300 text-rose-800', t: 'FINISH 는 딱 맞게 도착해야 해요. 넘치면 남은 칸만큼 뒤로! 상대에게 잡히면 뒤로 3칸.' },
                 { n: '4', c: 'bg-amber-100 border-amber-300 text-amber-800', t: '정확히 말하고 통과하면 ⭐ 별 스티커를 모아요.' },
                 { n: '5', c: 'bg-violet-100 border-violet-300 text-violet-800', t: "✏️ '쓰기 활동' 버튼을 누르고, ✏️ 쓰기 표시가 있는 칸을 골라 공책에 질문과 대답을 다 적어보세요!" },
@@ -2086,8 +2022,11 @@ export default function App() {
           <div
             className={`bg-white rounded-[2rem] p-10 max-w-md w-full text-center shadow-2xl border-8 ${getActionMessage()?.color} transform transition-all scale-100`}
           >
-            <div className="text-7xl mb-6 animate-bounce">
-              {getActionMessage()?.emoji || (getActionMessage()?.title.includes('🚀')
+            {getActionMessage()?.img && (
+              <img src={getActionMessage().img} alt="" className="w-36 h-36 mx-auto mb-4 object-contain animate-bounce" />
+            )}
+            <div className={`text-7xl mb-6 animate-bounce ${getActionMessage()?.img ? 'hidden' : ''}`}>
+              {(getActionMessage()?.title.includes('🚀')
                 ? '🚀'
                 : getActionMessage()?.title.includes('🍌')
                   ? '🍌'
