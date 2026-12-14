@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 
 // =================================================================
 //  ✏️ 여기만 채우면 됩니다 — 단원별 표현 + 이미지
@@ -94,6 +94,14 @@ const BOARD_LAYOUT = [
   ...Array(8).fill({ type: 'content' }),
   { type: 'finish', label: 'FINISH' },
 ];
+
+// 🪜 사다리(아래 칸 → 위 칸) / 🛝 미끄럼틀(위 칸 → 아래 칸) — 칸 번호
+//  · 사다리 아래 칸에 멈추면 위 칸으로 올라가고, 미끄럼틀 꼭대기에 멈추면 아래 칸으로 내려가요.
+//  · 위아래 줄의 같은 칸끼리 짧게 이어서 그림을 가리지 않게 했어요. 찬스칸(11·14·18·26)·START·FINISH 와는 겹치지 않아요.
+const LADDERS = { 1: 10, 13: 22, 27: 32 };
+const SLIDES = { 8: 3, 28: 19, 34: 25 };
+// 잡혔을 때 뒤로 가는 칸 수
+const CATCH_BACK = 3;
 
 const CONTENT_SLOTS = BOARD_LAYOUT.filter((c) => c.type === 'content').length; // 30
 
@@ -517,6 +525,39 @@ export default function App() {
   const [practiceResult, setPracticeResult] = useState(null); // { target, accuracy, passed, status }
   const previewRecRef = useRef(null);
 
+  // --- 사다리·미끄럼틀 그리기: 칸 위치를 재서 SVG 로 연결 ---
+  const boardRef = useRef(null);
+  const cellRefs = useRef([]);
+  const [links, setLinks] = useState([]);
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const box = boardRef.current?.getBoundingClientRect();
+      if (!box) return;
+      const center = (i) => {
+        const r = cellRefs.current[i]?.getBoundingClientRect();
+        return r ? { x: r.left - box.left + r.width / 2, y: r.top - box.top + r.height / 2 } : null;
+      };
+      const out = [];
+      const add = (type, from, to) => {
+        const a = center(Number(from));
+        const b = center(to);
+        if (a && b) out.push({ type, a, b, key: `${type}${from}` });
+      };
+      Object.entries(LADDERS).forEach(([f, t]) => add('ladder', f, t));
+      Object.entries(SLIDES).forEach(([f, t]) => add('slide', f, t));
+      setLinks(out);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro && boardRef.current) ro.observe(boardRef.current);
+    return () => {
+      window.removeEventListener('resize', measure);
+      if (ro) ro.disconnect();
+    };
+  }, [board]);
+
   // --- 마이크 오류 방지 로직 ---
   const recognitionRef = useRef(null);
   const currentTaskRef = useRef(null);
@@ -665,8 +706,14 @@ export default function App() {
     return `rotateX(${targetX}deg) rotateY(${targetY}deg)`;
   };
 
-  const animateMove = (who, currentPos, targetPos) => {
+  // bounceTo: FINISH 를 지나칠 때, FINISH 까지 간 뒤 남은 칸만큼 되돌아갈 위치
+  const animateMove = (who, currentPos, targetPos, bounceTo = null) => {
     if (currentPos === targetPos) {
+      if (bounceTo !== null) {
+        setToast('🏁 FINISH 는 딱 맞게! 남은 칸만큼 뒤로 가요 ↩️');
+        setTimeout(() => animateMove(who, currentPos, bounceTo, null), 450);
+        return;
+      }
       processCellLanding(targetPos, who);
       return;
     }
@@ -674,10 +721,18 @@ export default function App() {
     if (who === 'player') setPlayerPos(nextPos);
     else setAiPos(nextPos);
 
-    setTimeout(() => animateMove(who, nextPos, targetPos), 350);
+    setTimeout(() => animateMove(who, nextPos, targetPos, bounceTo), 350);
   };
 
-  const startDiceRoll = (who, finalDice, newPos) => {
+  // 주사위 결과로 갈 곳 계산 — FINISH 는 정확히 맞아야 도착 (넘치면 남은 만큼 뒤로)
+  const planMove = (from, dice) => {
+    const last = board.length - 1;
+    const raw = from + dice;
+    if (raw <= last) return { newPos: raw, bounceTo: null };
+    return { newPos: last, bounceTo: Math.max(last - (raw - last), 0) };
+  };
+
+  const startDiceRoll = (who, finalDice, newPos, bounceTo = null) => {
     setShowDicePopup(true);
     setDiceTransform('rotateX(0deg) rotateY(0deg)');
 
@@ -693,7 +748,7 @@ export default function App() {
 
       setTimeout(() => {
         setShowDicePopup(false);
-        animateMove(who, who === 'player' ? playerPos : aiPos, newPos);
+        animateMove(who, who === 'player' ? playerPos : aiPos, newPos, bounceTo);
       }, 1500);
     }, 1550);
   };
@@ -710,8 +765,8 @@ export default function App() {
     }
     setIsMoving(true);
     const dice = rollDice();
-    const newPos = Math.min(playerPos + dice, board.length - 1);
-    startDiceRoll('player', dice, newPos);
+    const { newPos, bounceTo } = planMove(playerPos, dice);
+    startDiceRoll('player', dice, newPos, bounceTo);
   };
 
   const executeAiTurn = () => {
@@ -723,8 +778,8 @@ export default function App() {
     }
     setIsMoving(true);
     const dice = rollDice();
-    const newPos = Math.min(aiPos + dice, board.length - 1);
-    startDiceRoll('ai', dice, newPos);
+    const { newPos, bounceTo } = planMove(aiPos, dice);
+    startDiceRoll('ai', dice, newPos, bounceTo);
   };
 
   const processCellLanding = (pos, who) => {
@@ -742,8 +797,9 @@ export default function App() {
 
   const handleCatchClose = () => {
     const { victim, who, pos } = catchEvent;
-    if (victim === 'ai') setAiPos(0);
-    if (victim === 'player') setPlayerPos(0);
+    // 잡힌 말은 출발선이 아니라 3칸 뒤로
+    if (victim === 'ai') setAiPos(Math.max(pos - CATCH_BACK, 0));
+    if (victim === 'player') setPlayerPos(Math.max(pos - CATCH_BACK, 0));
 
     setCatchEvent(null);
     continueCellLanding(pos, who);
@@ -755,6 +811,15 @@ export default function App() {
     if (cell.type === 'finish') {
       setIsMoving(false);
       setGameState('finished');
+      return;
+    }
+
+    if (LADDERS[pos] !== undefined) {
+      setActionPopup({ action: 'ladder', who, pos, to: LADDERS[pos] });
+      return;
+    }
+    if (SLIDES[pos] !== undefined) {
+      setActionPopup({ action: 'slide', who, pos, to: SLIDES[pos] });
       return;
     }
 
@@ -772,11 +837,16 @@ export default function App() {
   };
 
   const handleActionPopupClose = () => {
-    const { action, who, pos } = actionPopup;
+    const { action, who, pos, to } = actionPopup;
     setActionPopup(null);
 
     let finalPos = pos;
-    if (action === 'forward2') {
+    if (action === 'ladder' || action === 'slide') {
+      // 사다리·미끄럼틀은 한 번에 휙! 이동한 뒤 도착한 칸의 문장을 말해요
+      if (who === 'player') setPlayerPos(to);
+      else setAiPos(to);
+      setTimeout(() => processCellLanding(to, who), 600);
+    } else if (action === 'forward2') {
       finalPos = Math.min(pos + 2, board.length - 1);
       animateMove(who, pos, finalPos);
     } else if (action === 'back2') {
@@ -795,7 +865,21 @@ export default function App() {
     const { action, who } = actionPopup;
     const isMe = who === 'player';
 
-    if (action === 'forward2') {
+    if (action === 'ladder') {
+      return {
+        emoji: '🪜',
+        title: isMe ? '사다리 타고 올라가요! 🪜' : '앗, AI가 사다리를 탔어요! 🪜',
+        desc: `${actionPopup.pos}번 칸 → ${actionPopup.to}번 칸으로 쭉 올라갑니다!`,
+        color: 'text-green-600 bg-green-50 border-green-400',
+      };
+    } else if (action === 'slide') {
+      return {
+        emoji: '🛝',
+        title: isMe ? '으악, 미끄럼틀! 🛝' : '휴, AI가 미끄러졌어요! 🛝',
+        desc: `${actionPopup.pos}번 칸 → ${actionPopup.to}번 칸으로 슝~ 내려갑니다!`,
+        color: 'text-red-500 bg-red-50 border-red-400',
+      };
+    } else if (action === 'forward2') {
       return {
         title: isMe ? '우와 신난다! 🚀' : '앗, AI가 빨라요! 🚀',
         desc: isMe ? '앞으로 2칸 더 전진합니다!' : 'AI가 앞으로 2칸 더 이동합니다!',
@@ -1474,6 +1558,7 @@ export default function App() {
       )}
 
       <div
+        ref={boardRef}
         className={`w-full max-w-6xl p-6 md:p-12 rounded-[3rem] shadow-[0_30px_60px_-15px_rgba(0,0,0,0.6)] grid gap-3 md:gap-5 relative z-10 border-[14px] border-[#a0703c] bg-gradient-to-br from-lime-50 to-emerald-100 overflow-visible ${gameState === 'lobby' ? 'mb-24' : ''}`}
         style={{ gridTemplateColumns: `repeat(${BOARD_COLS}, minmax(0, 1fr))` }}
       >
@@ -1482,6 +1567,49 @@ export default function App() {
         <div className="absolute -top-5 -right-4 text-4xl md:text-5xl select-none pointer-events-none rotate-[12deg] z-20">⭐</div>
         <div className="absolute -bottom-5 -left-4 text-4xl md:text-5xl select-none pointer-events-none z-20">🖍️</div>
         <div className="absolute -bottom-5 -right-4 text-4xl md:text-5xl select-none pointer-events-none z-20">📓</div>
+
+        {/* 🪜 사다리 · 🛝 미끄럼틀 (칸 위에 반투명으로) */}
+        <svg className="absolute inset-0 w-full h-full pointer-events-none z-[15] overflow-visible">
+          {links.map(({ type, a, b, key }) => {
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len;
+            const ny = dx / len;
+            if (type === 'ladder') {
+              const w = 11;
+              const rungs = Math.max(3, Math.floor(len / 30));
+              return (
+                <g key={key} opacity="0.82">
+                  {[-1, 1].map((sgn) => (
+                    <line key={sgn} x1={a.x + nx * w * sgn} y1={a.y + ny * w * sgn} x2={b.x + nx * w * sgn} y2={b.y + ny * w * sgn}
+                      stroke="#92400e" strokeWidth="7" strokeLinecap="round" />
+                  ))}
+                  {Array.from({ length: rungs }, (_, i) => {
+                    const t = (i + 0.5) / rungs;
+                    const cx = a.x + dx * t;
+                    const cy = a.y + dy * t;
+                    return (
+                      <line key={i} x1={cx - nx * w} y1={cy - ny * w} x2={cx + nx * w} y2={cy + ny * w}
+                        stroke="#d97706" strokeWidth="5" strokeLinecap="round" />
+                    );
+                  })}
+                </g>
+              );
+            }
+            // 미끄럼틀: 구불구불한 곡선
+            const mx = (a.x + b.x) / 2 + nx * 28;
+            const my = (a.y + b.y) / 2 + ny * 28;
+            const d = `M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}`;
+            return (
+              <g key={key} opacity="0.8">
+                <path d={d} fill="none" stroke="#be123c" strokeWidth="20" strokeLinecap="round" />
+                <path d={d} fill="none" stroke="#fb7185" strokeWidth="11" strokeLinecap="round" />
+                <path d={d} fill="none" stroke="#ffe4e6" strokeWidth="3" strokeLinecap="round" strokeDasharray="2 12" />
+              </g>
+            );
+          })}
+        </svg>
 
         {board.map((cell, idx) => {
           const isPlayerHere = playerPos === idx;
@@ -1519,6 +1647,7 @@ export default function App() {
           return (
             <div
               key={idx}
+              ref={(el) => { cellRefs.current[idx] = el; }}
               className={cellStyle}
               style={{ gridColumnStart: col, gridRowStart: row }}
               onClick={() => handleCellClick(cell)}
@@ -1573,6 +1702,17 @@ export default function App() {
                     {cell.unit}
                   </div>
                 </>
+              )}
+
+              {LADDERS[idx] !== undefined && (
+                <div className="absolute -bottom-3 left-1 z-30 bg-green-600 text-white text-[9px] md:text-xs font-black px-1.5 md:px-2 py-0.5 rounded-full border-2 border-white shadow whitespace-nowrap">
+                  🪜 ↑{LADDERS[idx]}
+                </div>
+              )}
+              {SLIDES[idx] !== undefined && (
+                <div className="absolute -bottom-3 left-1 z-30 bg-rose-600 text-white text-[9px] md:text-xs font-black px-1.5 md:px-2 py-0.5 rounded-full border-2 border-white shadow whitespace-nowrap">
+                  🛝 ↓{SLIDES[idx]}
+                </div>
               )}
 
               {cell.type === 'action' && (
@@ -1639,6 +1779,8 @@ export default function App() {
                 { n: '1', c: 'bg-sky-100 border-sky-300 text-sky-800', t: '그림 칸을 눌러 질문·대답을 듣고 따라 말해요.' },
                 { n: '2', c: 'bg-cyan-100 border-cyan-300 text-cyan-800', t: '🎤 질문·대답을 직접 녹음하면 정확도(%)를 알려줘요.' },
                 { n: '3', c: 'bg-teal-100 border-teal-300 text-teal-800', t: '게임 시작! 주사위를 굴려 도착한 칸의 문장을 말해요.' },
+                { n: '🪜', c: 'bg-green-100 border-green-300 text-green-800', t: '사다리 아래 칸에 멈추면 위로 쭉! 🛝 미끄럼틀 꼭대기에 멈추면 아래로 슝~' },
+                { n: '🏁', c: 'bg-rose-100 border-rose-300 text-rose-800', t: 'FINISH 는 딱 맞게 도착해야 해요. 넘치면 남은 칸만큼 뒤로! 상대에게 잡히면 뒤로 3칸.' },
                 { n: '4', c: 'bg-amber-100 border-amber-300 text-amber-800', t: '정확히 말하고 통과하면 ⭐ 별 스티커를 모아요.' },
                 { n: '5', c: 'bg-violet-100 border-violet-300 text-violet-800', t: "✏️ '쓰기 활동' 버튼을 누르고, ✏️ 쓰기 표시가 있는 칸을 골라 공책에 질문과 대답을 다 적어보세요!" },
               ].map((s) => (
@@ -1926,8 +2068,8 @@ export default function App() {
             </h2>
             <p className="text-xl font-bold text-gray-700 mb-8 whitespace-pre-line">
               {catchEvent.victim === 'ai'
-                ? '내가 AI를 잡았어요!\nAI는 출발선으로 돌아갑니다.'
-                : 'AI에게 잡히고 말았어요!\n출발선으로 돌아갑니다.'}
+                ? `내가 AI를 잡았어요!\nAI는 뒤로 ${CATCH_BACK}칸 돌아갑니다.`
+                : `AI에게 잡히고 말았어요!\n뒤로 ${CATCH_BACK}칸 돌아갑니다.`}
             </p>
             <button
               onClick={handleCatchClose}
@@ -1945,11 +2087,11 @@ export default function App() {
             className={`bg-white rounded-[2rem] p-10 max-w-md w-full text-center shadow-2xl border-8 ${getActionMessage()?.color} transform transition-all scale-100`}
           >
             <div className="text-7xl mb-6 animate-bounce">
-              {getActionMessage()?.title.includes('🚀')
+              {getActionMessage()?.emoji || (getActionMessage()?.title.includes('🚀')
                 ? '🚀'
                 : getActionMessage()?.title.includes('🍌')
                   ? '🍌'
-                  : '💤'}
+                  : '💤')}
             </div>
             <h2 className="text-3xl font-black mb-4 drop-shadow-sm">{getActionMessage()?.title}</h2>
             <p className="text-xl font-bold text-gray-700 mb-8">{getActionMessage()?.desc}</p>
@@ -1959,7 +2101,7 @@ export default function App() {
                 ${
                   actionPopup.action === 'rest'
                     ? 'bg-blue-500 border-b-8 border-blue-700'
-                    : actionPopup.action === 'forward2'
+                    : actionPopup.action === 'forward2' || actionPopup.action === 'ladder'
                       ? 'bg-green-500 border-b-8 border-green-700'
                       : 'bg-red-500 border-b-8 border-red-700'
                 }`}
