@@ -1146,6 +1146,8 @@ export default function App() {
 
   const closePreview = () => {
     stopPreviewRec(); // 팝업 닫으면 녹음 자동 중단
+    // 팝업 닫으면 읽어 주던 문장도 바로 멈춤
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     setPreviewCell(null);
     setPracticeTarget(null);
     setPracticeResult(null);
