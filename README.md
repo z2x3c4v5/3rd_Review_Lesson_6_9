@@ -1,0 +1,31 @@
+# 🎒 3학년 6~9단원 주요표현 보드게임 with Writing
+
+`3rd_Review_6_8_` 보드게임과 같은 형식(React + Vite + Tailwind)에 **9단원 색깔**을 더해 6~9단원을 한 번에 복습하는 보드게임입니다.
+
+| 단원 | 주요 표현 | 칸 수(표현) |
+|------|-----------|------------|
+| 6단원 Can you ~? | `Can you swim?` / `Yes, I can.` / `No, I can't.` | 10 |
+| 7단원 Do you have ~? | `Do you have a ruler?` / `Yes, I do. I have a ruler.` / `No, I don't. I don't have a lunch box.` (ruler · lunch box · slime · pencil 포함) | 12 |
+| 8단원 기분 · 나이 | `How are you today?` / `I'm happy.` (happy · sad · angry · hungry · tired)<br>`How old are you?` / `I'm ten years old.` · `Happy birthday!` / `Thank you.` | 11 |
+| 9단원 What color is it? | `What color is it?` / `It's red.` / `It's black. I like black.` (black · white · yellow · blue · green · red · purple · orange) | 8 |
+
+## 보드
+- 6×6 = 36칸 (START + 그림칸 30 + 찬스칸 4 + FINISH), 뱀 모양으로 진행
+- 로비에서 복습할 단원을 켜고 끌 수 있어요 (최소 2개). 4단원 모두 켜면 단원당 7~8칸
+- 대답만 하기 / 질문&대답 같이 모드, 🎤 음성 인식 채점, ⭐ 별 스티커(기기에 저장), ✏️ 쓰기 활동(단원별 3칸, 4선 공책 빈칸 채우기)
+- 가위바위보로 순서 정하기 → 주사위 → AI 친구와 대결 (같은 칸에 오면 잡기!)
+
+## 그림
+- **6단원, 7단원(펜·지우개 등)** : `3rd_Review_6_8_` 그림 그대로
+- **8단원 기분·나이** : *Meet My Friends* (`3rd_6th_8th_Project`) 의 Canva AI 친구 그림에서 표정을 잘라 사용 (나이는 숫자 배지)
+- **AI 상대 말** : Meet My Friends 친구 얼굴
+- **7단원 ruler(Yes)·lunch box·slime, 8단원 Happy birthday, 9단원 색깔 8장** : Canva AI 로 새로 생성 (기존 곰돌이 스티커와 같은 스타일)
+
+## 실행 · 배포
+```bash
+npm install
+npm run dev
+```
+`main` 브랜치에 올리면 `.github/workflows/deploy.yml` 이 GitHub Pages 로 자동 배포합니다. (Settings → Pages → Source: GitHub Actions)
+
+표현을 바꾸려면 `src/App.jsx` 맨 위의 `UNIT_POOLS` 만 고치면 됩니다.
