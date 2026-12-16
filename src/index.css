@@ -32,3 +32,13 @@
   .nb-sm { font-size: 19px; }
   .nb-chip { font-size: 21px; padding: 0 8px; }
 }
+
+/* 🐾 말이 한 칸씩 총! 총! 총! 뛰어가요 (칸을 옮길 때마다 새로 붙어서 한 번씩 폴짝) */
+@keyframes token-hop {
+  0% { transform: translateY(0) scale(1, 1); }
+  18% { transform: translateY(2px) scale(1.18, 0.82); }
+  50% { transform: translateY(-24px) scale(0.92, 1.1) rotate(-6deg); }
+  82% { transform: translateY(0) scale(1.14, 0.86); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+.token-hop { animation: token-hop 0.34s ease-out; transform-origin: 50% 100%; }

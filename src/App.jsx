@@ -86,12 +86,19 @@ const exprKey = (cell) => cell.image || `${cell.unit || ''}:${cell.answer}`;
 const LADDERS = { 1: 10, 13: 22, 27: 32 };
 const SLIDES = { 8: 3, 28: 19, 34: 25 };
 const LADDER_IMG = 'images/ladder.png';
+// 친구 대결에서 고를 수 있는 말 캐릭터
+const TOKEN_CHOICES = ['👦', '👧', '🐰', '🐻', '🐱', '🐶', '🦊', '🐼', '🐸', '🦁', '🦄', '🐧'];
 const SLIDE_IMG = 'images/slide.png';
 // 잡혔을 때 뒤로 가는 칸 수
 const CATCH_BACK = 3;
 
 // 보드 배치 틀: START + 그림칸 24 + 찬스칸 4 + 사다리 3 + 미끄럼틀 3 + FINISH = 36칸 (6×6)
 const BOARD_SIZE = 36;
+const ACTION_CELLS_BY_KIND = {
+  forward2: { action: 'forward2', label: '앞으로\n2칸 🚀' },
+  rest: { action: 'rest', label: '한 번\n쉬기 💤' },
+  back2: { action: 'back2', label: '뒤로\n2칸 🍌' },
+};
 const ACTION_CELLS = {
   11: { action: 'forward2', label: '앞으로\n2칸 🚀' },
   14: { action: 'rest', label: '한 번\n쉬기 💤' },
@@ -108,6 +115,48 @@ const BOARD_LAYOUT = Array.from({ length: BOARD_SIZE }, (_, i) => {
 });
 
 const CONTENT_SLOTS = BOARD_LAYOUT.filter((c) => c.type === 'content').length; // 24
+
+// 🎲 보드 랜덤: 사다리·미끄럼틀·찬스칸 자리도 새로 정해요 (칸 수는 같아요: 그림칸 24)
+//  · 사다리는 5~10칸 위로, 미끄럼틀은 5~10칸 아래로
+//  · 특별 칸끼리 바로 옆에 붙지 않고, 도착 칸은 항상 그림칸이에요
+const makeRandomLayout = (rand) => {
+  const last = BOARD_SIZE - 1;
+  const ri = (a, b) => a + Math.floor(rand() * (b - a + 1));
+  for (let attempt = 0; attempt < 400; attempt++) {
+    const sp = {};
+    const reserved = new Set();
+    const freeAt = (i) => i > 0 && i < last && !sp[i] && !reserved.has(i) && !sp[i - 1] && !sp[i + 1];
+    const destOk = (d) => d > 0 && d < last && !sp[d];
+    const put = (lo, hi, make) => {
+      for (let k = 0; k < 60; k++) {
+        const i = ri(lo, hi);
+        if (!freeAt(i)) continue;
+        const cell = make(i);
+        if (cell.dest !== undefined && (!destOk(cell.dest) || reserved.has(i))) continue;
+        sp[i] = cell.layout;
+        if (cell.dest !== undefined) reserved.add(cell.dest);
+        return true;
+      }
+      return false;
+    };
+    const ladder = (i) => { const d = i + ri(5, 10); return { dest: d, layout: { type: 'ladder', to: d } }; };
+    const slide = (i) => { const d = i - ri(5, 10); return { dest: d, layout: { type: 'slide', to: d } }; };
+    const act = (a) => () => ({ dest: undefined, layout: { type: 'action', ...ACTION_CELLS_BY_KIND[a] } });
+    const ok =
+      put(1, 10, ladder) && put(11, 20, ladder) && put(18, 27, ladder) &&
+      put(8, 18, slide) && put(19, 28, slide) && put(26, 34, slide) &&
+      put(3, 17, act('forward2')) && put(18, 31, act('forward2')) && put(5, 25, act('rest')) && put(8, 32, act('back2'));
+    if (!ok) continue;
+    // 도착 칸이 나중에 특별 칸이 되지 않았는지 다시 확인
+    if ([...reserved].some((d) => sp[d])) continue;
+    return Array.from({ length: BOARD_SIZE }, (_, i) => {
+      if (i === 0) return { type: 'start', label: 'START' };
+      if (i === last) return { type: 'finish', label: 'FINISH' };
+      return sp[i] || { type: 'content' };
+    });
+  }
+  return BOARD_LAYOUT;
+};
 
 // 단원별 배지(글자) 색 — 파스텔 계열
 const UNIT_COLORS = {
@@ -172,12 +221,14 @@ const pickForUnit = (pool, n, rand) => {
 
 // 선택한 단원들로 24개 그림칸을 자동 균등 배분해 보드를 생성
 //  - 4개=단원당 6칸, 3개=8칸, 2개=12칸
-const buildBoard = (selectedUnits) => {
+//  - seed 가 없으면 늘 같은 기본 보드, seed 가 있으면 그림·순서·특별 칸 자리까지 모두 새로 (🎲 보드 랜덤)
+const buildBoard = (selectedUnits, seed = null) => {
   const units = (selectedUnits && selectedUnits.length ? selectedUnits : ALL_UNITS).filter(
     (u) => UNIT_POOLS[u],
   );
   const n = units.length;
-  const rand = seededRandom(seedFor(units)); // 고정 순서
+  const rand = seededRandom(seed === null ? seedFor(units) : (seedFor(units) ^ seed) >>> 0);
+  const layoutTpl = seed === null ? BOARD_LAYOUT : makeRandomLayout(rand);
   const base = Math.floor(CONTENT_SLOTS / n);
   let remainder = CONTENT_SLOTS - base * n;
 
@@ -190,7 +241,7 @@ const buildBoard = (selectedUnits) => {
   const contentQueue = shuffle(picked, rand);
 
   let qi = 0;
-  return BOARD_LAYOUT.map((layout, id) => {
+  return layoutTpl.map((layout, id) => {
     if (layout.type === 'content') {
       const c = contentQueue[qi++] || { unit: '', question: '', answer: '' };
       return { id, type: 'normal', ...c };
@@ -551,7 +602,10 @@ const nextArrow = (i, total) => {
 
 export default function App() {
   const [selectedUnits, setSelectedUnits] = useState(ALL_UNITS);
+  const [boardSeed, setBoardSeed] = useState(null); // null = 기본 보드, 숫자 = 🎲 랜덤 보드
   const [board, setBoard] = useState(() => buildBoard(ALL_UNITS));
+  // 친구 대결: 각자 고르는 말 캐릭터
+  const [tokens, setTokens] = useState({ player: '👦', ai: '👧' });
   const [gameState, setGameState] = useState('lobby');
   const [turn, setTurn] = useState('player');
   const [gameMode, setGameMode] = useState('answerOnly');
@@ -601,7 +655,7 @@ export default function App() {
   const activeRef = useRef('player'); // 지금 미션 중인 사람
   const other = (w) => (w === 'player' ? 'ai' : 'player');
   const nameOf = (w) => (vsFriend ? (w === 'player' ? '1번 친구' : '2번 친구') : w === 'player' ? '나' : 'AI');
-  const iconOf = (w) => (w === 'player' ? '👦' : vsFriend ? '👧' : '🤖');
+  const iconOf = (w) => (vsFriend ? tokens[w] : w === 'player' ? '👦' : '🤖');
   const addCoins = (w, n) => (w === 'player' ? setCoins : setAiCoins)((c) => c + n);
   const [mission, setMission] = useState(null);
   const [coins, setCoins] = useState(0);
@@ -685,7 +739,7 @@ export default function App() {
       has ? x !== u && selectedUnits.includes(x) : x === u || selectedUnits.includes(x),
     );
     setSelectedUnits(next);
-    setBoard(buildBoard(next));
+    setBoard(buildBoard(next, boardSeed));
     if (boardWritingMode) {
       setBoardWritingMode(false);
       setWritingCellIds(new Set());
@@ -781,6 +835,7 @@ export default function App() {
       return;
     }
     const nextPos = currentPos < targetPos ? currentPos + 1 : currentPos - 1;
+    sfx('hop'); // 총! 총! 총!
     if (who === 'player') setPlayerPos(nextPos);
     else setAiPos(nextPos);
 
@@ -873,7 +928,7 @@ export default function App() {
       const dest = bounceTo ?? newPos;
       let score = 0;
       if (dest === last) score = 100;
-      else if (LADDERS[dest] !== undefined) score = 50 + (LADDERS[dest] - dest);
+      else if (board[dest]?.type === 'ladder') score = 50 + (board[dest].to - dest);
       else if (dest === playerPos && dest !== 0) score = 30;
       if (score > bestScore) { bestScore = score; best = n; }
     }
@@ -912,12 +967,8 @@ export default function App() {
       return;
     }
 
-    if (LADDERS[pos] !== undefined) {
-      setActionPopup({ action: 'ladder', who, pos, to: LADDERS[pos] });
-      return;
-    }
-    if (SLIDES[pos] !== undefined) {
-      setActionPopup({ action: 'slide', who, pos, to: SLIDES[pos] });
+    if (cell.type === 'ladder' || cell.type === 'slide') {
+      setActionPopup({ action: cell.type, who, pos, to: cell.to });
       return;
     }
 
@@ -1015,12 +1066,16 @@ export default function App() {
       if (ac.state === 'suspended') ac.resume();
       if (kind === 'warm') return;
       const t = ac.currentTime;
-      const notes = kind === 'tick' ? [[1500, 0, 0.035, 0.12]] : [[784, 0, 0.18, 0.25], [1047, 0.14, 0.35, 0.25]];
+      const notes =
+        kind === 'tick' ? [[1500, 0, 0.035, 0.12]]
+        : kind === 'hop' ? [[520, 0, 0.09, 0.14]]
+        : [[784, 0, 0.18, 0.25], [1047, 0.14, 0.35, 0.25]];
       notes.forEach(([f, at, len, vol]) => {
         const o = ac.createOscillator();
         const g = ac.createGain();
         o.type = kind === 'tick' ? 'square' : 'triangle';
         o.frequency.value = f;
+        if (kind === 'hop') o.frequency.exponentialRampToValueAtTime(f * 1.9, t + at + len);
         g.gain.setValueAtTime(vol, t + at);
         g.gain.exponentialRampToValueAtTime(0.001, t + at + len);
         o.connect(g).connect(ac.destination);
@@ -1488,8 +1543,18 @@ export default function App() {
     setWriteRevealed(false);
   };
 
+  // 🎲 보드 랜덤으로 하기 / 📌 기본 보드로
+  const randomizeBoard = (on = true) => {
+    const seed = on ? Math.floor(Math.random() * 4294967296) >>> 0 : null;
+    const nb = buildBoard(selectedUnits, seed);
+    setBoardSeed(seed);
+    setBoard(nb);
+    if (boardWritingMode) setWritingCellIds(pickWritingCells(nb, selectedUnits));
+    setToast(on ? '🎲 새 보드! 그림 · 사다리 · 미끄럼틀 자리가 모두 바뀌었어요' : '📌 기본 보드로 돌아왔어요');
+  };
+
   const resetGame = () => {
-    setBoard(buildBoard(selectedUnits));
+    setBoard(buildBoard(selectedUnits, boardSeed));
     setPlayerPos(0);
     setAiPos(0);
     setPlayerRest(false);
@@ -1782,6 +1847,27 @@ export default function App() {
             })}
           </div>
 
+          {/* 🎲 보드 랜덤 */}
+          <div className="flex flex-wrap justify-center items-center gap-2 mb-3">
+            <button
+              onClick={() => randomizeBoard(true)}
+              className="px-5 py-2 rounded-full font-black text-sm md:text-lg text-white bg-gradient-to-r from-violet-500 to-fuchsia-500 border-2 border-violet-600 shadow-[0_3px_0_0_rgba(91,33,182,1)] active:translate-y-0.5 active:shadow-none hover:brightness-110"
+            >
+              🎲 보드 랜덤으로 하기
+            </button>
+            {boardSeed !== null && (
+              <button
+                onClick={() => randomizeBoard(false)}
+                className="px-4 py-2 rounded-full font-black text-sm md:text-base text-slate-600 bg-white border-2 border-slate-300 shadow-[0_3px_0_0_rgba(0,0,0,0.12)] active:translate-y-0.5 active:shadow-none"
+              >
+                📌 기본 보드로
+              </button>
+            )}
+            <span className="text-xs md:text-sm font-bold text-slate-500">
+              {boardSeed === null ? '지금은 기본 보드예요' : '그림 · 사다리 · 미끄럼틀 · 찬스칸 자리가 모두 새로 바뀌었어요!'}
+            </span>
+          </div>
+
           <p className="text-center text-sm md:text-base font-black text-slate-600 mb-2">🎮 누구와 할까요?</p>
           <div className="flex flex-wrap justify-center gap-2 md:gap-3 mb-4">
             {[
@@ -1800,9 +1886,52 @@ export default function App() {
             ))}
           </div>
           {vsFriend && (
-            <p className="text-center text-xs md:text-sm font-bold text-pink-600 -mt-2 mb-3">
-              한 기기로 번갈아 해요 · 👦 1번 친구(파랑) vs 👧 2번 친구(분홍) · 각자 자기 차례에 돌림판을 돌리고 미션을 해요
-            </p>
+            <>
+              <p className="text-center text-xs md:text-sm font-bold text-pink-600 -mt-2 mb-3">
+                한 기기로 번갈아 해요 · 1번 친구(파랑) vs 2번 친구(분홍) · 각자 자기 차례에 돌림판을 돌리고 미션을 해요
+              </p>
+              {/* 🐾 내 말 고르기 */}
+              <div className="grid md:grid-cols-2 gap-3 mb-4">
+                {[
+                  { w: 'player', name: '1번 친구', ring: 'border-blue-400 bg-blue-50', on: 'from-blue-400 to-blue-700', txt: 'text-blue-700' },
+                  { w: 'ai', name: '2번 친구', ring: 'border-pink-400 bg-pink-50', on: 'from-pink-400 to-pink-600', txt: 'text-pink-700' },
+                ].map((o) => {
+                  const mine = tokens[o.w];
+                  const theirs = tokens[other(o.w)];
+                  return (
+                    <div key={o.w} className={`rounded-2xl border-4 ${o.ring} p-3`}>
+                      <p className={`text-center font-black ${o.txt} mb-2`}>
+                        🐾 {o.name}의 말 고르기 : <span className="text-2xl align-middle">{mine}</span>
+                      </p>
+                      <div className="flex flex-wrap justify-center gap-1.5">
+                        {TOKEN_CHOICES.map((t) => {
+                          const sel = t === mine;
+                          const taken = t === theirs;
+                          return (
+                            <button
+                              key={t}
+                              data-token={`${o.w}-${t}`}
+                              disabled={taken}
+                              onClick={() => setTokens((tk) => ({ ...tk, [o.w]: t }))}
+                              className={`w-11 h-11 md:w-12 md:h-12 rounded-full text-2xl flex items-center justify-center border-[3px] transition-all ${
+                                sel
+                                  ? `bg-gradient-to-br ${o.on} border-white ring-4 ring-amber-300 scale-110 shadow-lg`
+                                  : taken
+                                    ? 'bg-slate-100 border-slate-200 opacity-30 cursor-not-allowed'
+                                    : 'bg-white border-slate-200 hover:scale-110 hover:border-amber-300'
+                              }`}
+                              title={taken ? '친구가 고른 말이에요' : ''}
+                            >
+                              {t}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           )}
 
           <p className="text-center text-base md:text-lg font-black text-emerald-800">
@@ -1812,6 +1941,19 @@ export default function App() {
           <p className="text-center text-xs md:text-sm font-bold text-rose-500 mt-1">
             ※ 최소 2개 단원을 선택해야 게임을 시작할 수 있어요
           </p>
+          <div className="flex justify-center mt-4 mb-1">
+              <button
+                onClick={() => {
+                  if ('speechSynthesis' in window) {
+                    window.speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+                  }
+                  setGameState('rps');
+                }}
+                className="px-8 py-4 bg-amber-500 hover:bg-amber-400 text-white rounded-full font-black text-2xl md:text-3xl shadow-[0_8px_0_0_rgba(180,83,9,1)] active:shadow-none active:translate-y-2 transition-all flex items-center gap-3 border-4 border-white animate-bounce mx-auto"
+              >
+                🚀 게임 시작하기!
+              </button>
+          </div>
         </div>
       )}
 
@@ -1825,11 +1967,11 @@ export default function App() {
           <div className="text-xl font-bold w-1/3 flex items-center gap-2">
             {turn === 'player' ? (
               <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-lg border-2 border-blue-300 shadow-sm flex items-center gap-2">
-                👦 {vsFriend ? '1번 친구 차례' : '내 차례'}
+                {iconOf('player')} {vsFriend ? '1번 친구 차례' : '내 차례'}
               </span>
             ) : vsFriend ? (
               <span className="bg-pink-100 text-pink-800 px-3 py-1 rounded-lg border-2 border-pink-300 shadow-sm flex items-center gap-2">
-                👧 2번 친구 차례
+                {iconOf('ai')} 2번 친구 차례
               </span>
             ) : (
               <span className="bg-red-100 text-red-800 px-3 py-1 rounded-lg border-2 border-red-300 shadow-sm flex items-center gap-2 animate-pulse">
@@ -1840,7 +1982,7 @@ export default function App() {
 
           <div className="w-1/3 flex justify-center items-center gap-2 flex-wrap">
             <div className="text-base md:text-lg bg-yellow-100 text-yellow-800 border-2 border-yellow-400 px-3 py-2 rounded-xl font-black shadow-sm whitespace-nowrap" title="미션에 성공하면 코인을 받아요">
-              👦 🪙 {coins} <span className="text-yellow-400 mx-1">|</span> {iconOf('ai')} 🪙 {aiCoins}
+              {iconOf('player')} 🪙 {coins} <span className="text-yellow-400 mx-1">|</span> {iconOf('ai')} 🪙 {aiCoins}
             </div>
             {diceResult && !showDicePopup && (
               <div className="text-lg bg-cyan-100 text-cyan-900 border-2 border-cyan-300 px-6 py-2 rounded-xl font-black shadow-sm transition-all">
@@ -1959,17 +2101,21 @@ export default function App() {
 
               <div className="absolute -top-4 -left-2 md:-top-5 md:-left-3 flex gap-1 z-30 w-full px-1">
                 {isPlayerHere && (
-                  <div className="w-10 h-10 md:w-12 md:h-12 bg-gradient-to-br from-blue-400 to-blue-700 rounded-full border-[3px] border-white shadow-[0_6px_8px_rgba(0,0,0,0.5),inset_0_4px_4px_rgba(255,255,255,0.4)] flex items-center justify-center text-xl md:text-2xl animate-bounce z-40">
-                    👦
+                  <div key={`p${idx}`} className="token-hop z-40">
+                    <div className={`w-10 h-10 md:w-12 md:h-12 bg-gradient-to-br from-blue-400 to-blue-700 rounded-full border-[3px] border-white shadow-[0_6px_8px_rgba(0,0,0,0.5),inset_0_4px_4px_rgba(255,255,255,0.4)] flex items-center justify-center text-xl md:text-2xl ${isMoving ? '' : 'animate-bounce'}`}>
+                      {iconOf('player')}
+                    </div>
                   </div>
                 )}
                 {isAiHere && (
-                  <div className="w-10 h-10 md:w-12 md:h-12 bg-gradient-to-br from-red-400 to-red-700 rounded-full border-[3px] border-white shadow-[0_6px_8px_rgba(0,0,0,0.5),inset_0_4px_4px_rgba(255,255,255,0.4)] flex items-center justify-center text-xl md:text-2xl transition-transform duration-300 z-30 overflow-hidden">
+                  <div key={`a${idx}`} className="token-hop z-30">
+                  <div className={`w-10 h-10 md:w-12 md:h-12 bg-gradient-to-br ${vsFriend ? 'from-pink-400 to-pink-600' : 'from-red-400 to-red-700'} rounded-full border-[3px] border-white shadow-[0_6px_8px_rgba(0,0,0,0.5),inset_0_4px_4px_rgba(255,255,255,0.4)] flex items-center justify-center text-xl md:text-2xl overflow-hidden`}>
                     {vsFriend ? (
-                      <span>👧</span>
+                      <span>{iconOf('ai')}</span>
                     ) : (
                       <CellImage src={AI_FRIEND_IMG} alt="AI 친구" fallbackEmoji="🤖" className="w-full h-full object-cover" fallbackClass="text-xl md:text-2xl" />
                     )}
+                  </div>
                   </div>
                 )}
               </div>
@@ -2045,22 +2191,6 @@ export default function App() {
           );
         })}
       </div>
-
-      {gameState === 'lobby' && (
-        <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-50">
-          <button
-            onClick={() => {
-              if ('speechSynthesis' in window) {
-                window.speechSynthesis.speak(new SpeechSynthesisUtterance(''));
-              }
-              setGameState('rps');
-            }}
-            className="px-8 py-4 bg-amber-500 hover:bg-amber-400 text-white rounded-full font-black text-2xl md:text-3xl shadow-[0_8px_0_0_rgba(180,83,9,1)] active:shadow-none active:translate-y-2 transition-all flex items-center gap-3 border-4 border-white animate-bounce"
-          >
-            🚀 게임 시작하기!
-          </button>
-        </div>
-      )}
 
       {/* 활동 방법 안내 팝업 */}
       {showGuide && (
@@ -2439,8 +2569,8 @@ export default function App() {
                 <h2 className="text-3xl font-black mb-3 text-cyan-800">누가 먼저 할까요?</h2>
                 <p className="text-cyan-600 font-bold mb-6">두 친구가 진짜 가위바위보를 하고, 이긴 친구를 눌러요!</p>
                 <div className="flex flex-col gap-3">
-                  <button onClick={() => { setTurn('player'); setGameState('playing'); }} className="py-4 rounded-2xl font-black text-2xl text-white bg-blue-500 border-b-8 border-blue-700 active:border-b-0 active:translate-y-1">👦 1번 친구 먼저!</button>
-                  <button onClick={() => { setTurn('ai'); setGameState('playing'); }} className="py-4 rounded-2xl font-black text-2xl text-white bg-pink-500 border-b-8 border-pink-700 active:border-b-0 active:translate-y-1">👧 2번 친구 먼저!</button>
+                  <button onClick={() => { setTurn('player'); setGameState('playing'); }} className="py-4 rounded-2xl font-black text-2xl text-white bg-blue-500 border-b-8 border-blue-700 active:border-b-0 active:translate-y-1">{iconOf('player')} 1번 친구 먼저!</button>
+                  <button onClick={() => { setTurn('ai'); setGameState('playing'); }} className="py-4 rounded-2xl font-black text-2xl text-white bg-pink-500 border-b-8 border-pink-700 active:border-b-0 active:translate-y-1">{iconOf('ai')} 2번 친구 먼저!</button>
                   <button onClick={() => { setTurn(Math.random() < 0.5 ? 'player' : 'ai'); setGameState('playing'); }} className="py-2 rounded-2xl font-black text-lg text-cyan-700 bg-cyan-50 border-2 border-cyan-300">🎲 랜덤으로 정하기</button>
                 </div>
               </div>
@@ -3024,7 +3154,7 @@ export default function App() {
             <div className="text-8xl mb-6 animate-bounce">🏆</div>
             <h2 className="text-4xl font-black mb-2 text-transparent bg-clip-text bg-gradient-to-r from-cyan-500 to-blue-500">
               {vsFriend
-                ? `${playerPos >= board.length - 1 ? '👦 1번 친구' : '👧 2번 친구'}의 승리!`
+                ? `${playerPos >= board.length - 1 ? `${iconOf('player')} 1번 친구` : `${iconOf('ai')} 2번 친구`}의 승리!`
                 : playerPos >= board.length - 1 ? '나의 승리!' : 'AI의 승리!'}
             </h2>
             <p className="text-lg font-bold text-slate-500 mb-8">정말 멋진 게임이었어요!</p>
