@@ -593,6 +593,16 @@ export default function App() {
   const wheelRot = useRef(0);
   const luckyRef = useRef(false); // 🍀 럭키(코인 2배) 미션 중인지
   const [aiCoins, setAiCoins] = useState(0);
+
+  // 👫 대결 상대: 'ai' = AI 와 대결, 'friend' = 친구 2명이 한 기기로 번갈아 하기
+  //  (2명 모드에서는 내부의 'ai' 자리를 2번 친구가 씁니다)
+  const [opponent, setOpponent] = useState('ai');
+  const vsFriend = opponent === 'friend';
+  const activeRef = useRef('player'); // 지금 미션 중인 사람
+  const other = (w) => (w === 'player' ? 'ai' : 'player');
+  const nameOf = (w) => (vsFriend ? (w === 'player' ? '1번 친구' : '2번 친구') : w === 'player' ? '나' : 'AI');
+  const iconOf = (w) => (w === 'player' ? '👦' : vsFriend ? '👧' : '🤖');
+  const addCoins = (w, n) => (w === 'player' ? setCoins : setAiCoins)((c) => c + n);
   const [mission, setMission] = useState(null);
   const [coins, setCoins] = useState(0);
   const [superPicker, setSuperPicker] = useState(false);
@@ -732,13 +742,13 @@ export default function App() {
 
   // AI 턴 자동 실행
   useEffect(() => {
-    if (gameState === 'playing' && turn === 'ai' && !actionPopup && !catchEvent) {
+    if (opponent === 'ai' && gameState === 'playing' && turn === 'ai' && !actionPopup && !catchEvent) {
       const timer = setTimeout(() => {
         executeAiTurn();
       }, 1500);
       return () => clearTimeout(timer);
     }
-  }, [gameState, turn, actionPopup, catchEvent]);
+  }, [gameState, turn, actionPopup, catchEvent, opponent]);
 
   const rollDice = () => Math.floor(Math.random() * 6) + 1;
 
@@ -797,7 +807,7 @@ export default function App() {
 
     setTimeout(() => {
       setIsRollingDice(false);
-      setDiceResult(`🎲 ${who === 'player' ? '나온 숫자' : 'AI 숫자'}: ${finalDice}`);
+      setDiceResult(`🎲 ${iconOf(who)} ${nameOf(who)}: ${finalDice}`);
 
       setTimeout(() => {
         setShowDicePopup(false);
@@ -811,21 +821,23 @@ export default function App() {
       window.speechSynthesis.speak(new SpeechSynthesisUtterance(''));
     }
 
-    if (playerRest) {
-      setPlayerRest(false);
-      setTurn('ai');
+    const who = vsFriend ? turn : 'player';
+    const rest = who === 'player' ? playerRest : aiRest;
+    if (rest) {
+      (who === 'player' ? setPlayerRest : setAiRest)(false);
+      setTurn(other(who));
       return;
     }
     setIsMoving(true);
     const dice = forcedDice || rollDice();
-    const { newPos, bounceTo } = planMove(playerPos, dice);
-    startDiceRoll('player', dice, newPos, bounceTo);
+    const { newPos, bounceTo } = planMove(who === 'player' ? playerPos : aiPos, dice);
+    startDiceRoll(who, dice, newPos, bounceTo);
   };
 
   // ⚡ 슈퍼 주사위: 코인 3개로 원하는 숫자를 골라 이동
   const useSuperDice = (n) => {
     setSuperPicker(false);
-    setCoins((c) => c - SUPER_DICE_COST);
+    addCoins(vsFriend ? turn : 'player', -SUPER_DICE_COST);
     setToast(`⚡ 슈퍼 주사위! ${n}칸 이동`);
     handlePlayerTurn(n);
   };
@@ -915,8 +927,8 @@ export default function App() {
     }
 
     setIsMoving(false);
-    if (who === 'player') {
-      startMissionRoulette(cell);
+    if (who === 'player' || vsFriend) {
+      startMissionRoulette(cell, who);
     } else {
       startAiSpeakingTask(cell);
     }
@@ -949,7 +961,7 @@ export default function App() {
   const getActionMessage = () => {
     if (!actionPopup) return null;
     const { action, who } = actionPopup;
-    const isMe = who === 'player';
+    const isMe = who === 'player' || vsFriend;
 
     if (action === 'ladder') {
       return {
@@ -987,53 +999,127 @@ export default function App() {
   };
 
   // 🎡 돌림판: 그림 칸에 멈추면 돌림판이 나오고, 학생이 눌러서 돌려요
-  const startMissionRoulette = (cell) => {
+  const startMissionRoulette = (cell, who = 'player') => {
+    activeRef.current = who;
     luckyRef.current = false;
     setWheel({ cell, rot: wheelRot.current, spinning: false, result: null });
     setGameState('roulette');
   };
 
+  // 🔊 돌림판 소리 (딸깍 / 딩동) — 처음 누를 때 만들어요
+  const audioRef = useRef(null);
+  const sfx = (kind) => {
+    try {
+      if (!audioRef.current) audioRef.current = new (window.AudioContext || window.webkitAudioContext)();
+      const ac = audioRef.current;
+      if (ac.state === 'suspended') ac.resume();
+      if (kind === 'warm') return;
+      const t = ac.currentTime;
+      const notes = kind === 'tick' ? [[1500, 0, 0.035, 0.12]] : [[784, 0, 0.18, 0.25], [1047, 0.14, 0.35, 0.25]];
+      notes.forEach(([f, at, len, vol]) => {
+        const o = ac.createOscillator();
+        const g = ac.createGain();
+        o.type = kind === 'tick' ? 'square' : 'triangle';
+        o.frequency.value = f;
+        g.gain.setValueAtTime(vol, t + at);
+        g.gain.exponentialRampToValueAtTime(0.001, t + at + len);
+        o.connect(g).connect(ac.destination);
+        o.start(t + at);
+        o.stop(t + at + len + 0.02);
+      });
+    } catch (e) {
+      /* 소리가 안 되는 브라우저는 그냥 넘어가요 */
+    }
+  };
+
+  const wheelSvgRef = useRef(null);
+  const pointerRef = useRef(null);
+  const wheelRaf = useRef(null);
+  const SPIN_MS = 4800;
+  useEffect(() => () => cancelAnimationFrame(wheelRaf.current), []);
+
+  const kickPointer = (strength) => {
+    const el = pointerRef.current;
+    if (!el) return;
+    el.style.transition = 'none';
+    el.style.transform = `translateX(-50%) rotate(${-10 - 20 * strength}deg)`;
+    requestAnimationFrame(() => {
+      if (!pointerRef.current) return;
+      el.style.transition = `transform ${0.08 + 0.25 * (1 - strength)}s cubic-bezier(.3,1.8,.5,1)`;
+      el.style.transform = 'translateX(-50%) rotate(0deg)';
+    });
+  };
+
   const spinWheel = () => {
     if (!wheel || wheel.spinning || wheel.result !== null) return;
+    sfx('warm'); // 소리 준비 (첫 터치)
     const idx = Math.floor(Math.random() * WHEEL.length);
-    const target = (360 - (idx * WHEEL_SLICE + WHEEL_SLICE / 2)) % 360; // 고른 칸의 가운데가 위(▼)로
-    const cur = wheelRot.current;
-    const rot = cur + 360 * 5 + ((target - (cur % 360)) + 360) % 360;
-    wheelRot.current = rot;
-    setWheel({ ...wheel, rot, spinning: true });
+    // 칸 가운데 근처의 아무 곳(칸 너비의 ±30%)에서 멈춰요 — 경계선에 딱 걸리지 않게
+    const jitter = (Math.random() - 0.5) * WHEEL_SLICE * 0.6;
+    const stopAt = (((360 - (idx * WHEEL_SLICE + WHEEL_SLICE / 2) + jitter) % 360) + 360) % 360;
+    const from = wheelRot.current;
+    const turns = 6 + Math.floor(Math.random() * 2);
+    const to = from + 360 * turns + ((stopAt - (from % 360)) + 360) % 360;
     const cell = wheel.cell;
+    setWheel({ ...wheel, spinning: true });
+
+    // easeOutQuart: 처음엔 휙~ 마지막엔 딸깍…딸깍… 천천히
+    const ease = (t) => 1 - Math.pow(1 - t, 4);
+    const t0 = performance.now();
+    let lastPeg = Math.floor(from / WHEEL_SLICE);
+    const frame = (now) => {
+      const t = Math.min(1, (now - t0) / SPIN_MS);
+      const rot = from + (to - from) * ease(t);
+      wheelRot.current = rot;
+      if (wheelSvgRef.current) wheelSvgRef.current.style.transform = `rotate(${rot}deg)`;
+      const peg = Math.floor(rot / WHEEL_SLICE);
+      if (peg !== lastPeg) {
+        lastPeg = peg;
+        sfx('tick');
+        kickPointer(1 - t); // 느려질수록 바늘이 크게 덜컹
+      }
+      if (t < 1) {
+        wheelRaf.current = requestAnimationFrame(frame);
+      } else {
+        wheelRot.current = to;
+        onWheelStop(idx, cell);
+      }
+    };
+    wheelRaf.current = requestAnimationFrame(frame);
+  };
+
+  const onWheelStop = (idx, cell) => {
+    sfx('ding');
+    setWheel((w) => (w ? { ...w, spinning: false, result: idx } : w));
+    const slice = WHEEL[idx];
+    const lucky = slice.key === 'lucky';
+    const key = lucky ? LUCKY_POOL[Math.floor(Math.random() * LUCKY_POOL.length)] : slice.key;
+    luckyRef.current = lucky;
+    if (lucky) speakText('Lucky!');
     setTimeout(() => {
-      setWheel((w) => (w ? { ...w, spinning: false, result: idx } : w));
-      const slice = WHEEL[idx];
-      const lucky = slice.key === 'lucky';
-      const key = lucky ? LUCKY_POOL[Math.floor(Math.random() * LUCKY_POOL.length)] : slice.key;
-      luckyRef.current = lucky;
-      if (lucky) speakText('Lucky!');
-      setTimeout(() => {
-        setWheel(null);
-        if (key === 'speak') {
-          startSpeakingTask(cell);
-        } else {
-          setMission({ ...buildMission(cell, key), lucky });
-          setGameState('mission');
-          if (key === 'listen') setTimeout(() => speakText(`${cell.question} ... ${cell.answer}`), 400);
-          else setTimeout(() => speakText(cell.question), 400);
-        }
-      }, lucky ? 1800 : 1200);
-    }, 3300);
+      setWheel(null);
+      if (key === 'speak') {
+        startSpeakingTask(cell);
+      } else {
+        setMission({ ...buildMission(cell, key), lucky });
+        setGameState('mission');
+        if (key === 'listen') setTimeout(() => speakText(`${cell.question} ... ${cell.answer}`), 400);
+        else setTimeout(() => speakText(cell.question), 400);
+      }
+    }, lucky ? 2000 : 1500);
   };
 
   // 미션 끝 → 성공하면 코인 +1, 그리고 AI 차례
   const finishMission = (success) => {
     if (success) {
       const gain = luckyRef.current ? 2 : 1;
-      setCoins((c) => c + gain);
-      setToast(`🪙 미션 성공! 코인 +${gain}${gain === 2 ? ' 🍀' : ''}`);
+      addCoins(activeRef.current, gain);
+      setToast(`🪙 ${vsFriend ? `${nameOf(activeRef.current)} ` : ''}미션 성공! 코인 +${gain}${gain === 2 ? ' 🍀' : ''}`);
     }
     setTimeout(() => {
       setMission(null);
       setGameState('playing');
-      setTurn('ai');
+      setTurn(other(activeRef.current));
     }, 2200);
   };
 
@@ -1201,12 +1287,12 @@ export default function App() {
     if (isCorrect) {
       awardStar(task.cell); // ⭐ 정확히 말하고 통과하면 별 획득
       const gain = luckyRef.current ? 2 : 1; // 🪙 미션 성공 코인 (🍀 럭키면 2개)
-      setCoins((c) => c + gain);
-      setFeedback(`Excellent! 정답입니다! 🎉 ⭐ 🪙+${gain} (AI 턴으로 넘어갑니다)`);
+      addCoins(activeRef.current, gain);
+      setFeedback(`Excellent! 정답입니다! 🎉 ⭐ 🪙+${gain} (다음 차례로 넘어갑니다)`);
       speakText('Excellent!');
       setTimeout(() => {
         setGameState('playing');
-        setTurn('ai');
+        setTurn(other(activeRef.current));
       }, 2500);
       return;
     }
@@ -1219,7 +1305,7 @@ export default function App() {
         speakText('Great job!');
         setTimeout(() => {
           setGameState('playing');
-          setTurn('ai');
+          setTurn(other(activeRef.current));
         }, 2500);
       } else {
         setFeedback(`다시 한 번 해볼까요? (${next}/3번째 시도)`);
@@ -1238,10 +1324,9 @@ export default function App() {
     setCurrentTask({ cell, question, answer });
 
     const endAI = () => {
-      // 🤖 AI 미션 결과: 4번 중 3번쯤 성공해서 코인을 모아요
-      const ok = Math.random() < 0.75;
-      if (ok) setAiCoins((c) => c + 1);
-      setAiSpeechText(ok ? '🤖 AI 미션 성공! 🪙 +1' : '🤖 앗, AI가 틀렸어요! 😅');
+      // 🤖 AI 는 언제나 정답을 말하고 코인 +1
+      setAiCoins((c) => c + 1);
+      setAiSpeechText('🤖 AI 미션 성공! 🪙 +1');
       setTimeout(() => {
         setGameState('playing');
         setTurn('player');
@@ -1269,7 +1354,7 @@ export default function App() {
 
   const skipSpeaking = () => {
     setGameState('playing');
-    setTurn('ai');
+    setTurn(other(activeRef.current));
   };
 
   const stopPreviewRec = () => {
@@ -1525,15 +1610,6 @@ export default function App() {
       <style>{`
         @import url('https://hangeul.pstatic.net/hangeul_static/css/nanum-square-round.css');
 
-        .eng-paper {
-          background-color: #ffffff;
-          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' preserveAspectRatio='none' viewBox='0 0 100 50'%3E%3Cline x1='0' y1='13' x2='100' y2='13' stroke='%23475569' stroke-opacity='0.65' stroke-width='1'/%3E%3Cline x1='0' y1='22' x2='100' y2='22' stroke='%2364748b' stroke-opacity='0.55' stroke-width='1' stroke-dasharray='4 3'/%3E%3Cline x1='0' y1='34' x2='100' y2='34' stroke='%23dc2626' stroke-opacity='0.9' stroke-width='2'/%3E%3Cline x1='0' y1='40' x2='100' y2='40' stroke='%23475569' stroke-opacity='0.4' stroke-width='1'/%3E%3C/svg%3E");
-          background-size: 100% 50px;
-          background-repeat: repeat-y;
-          line-height: 50px;
-          padding: 0 10px 8px;
-        }
-        .eng-paper p { margin: 0; }
 
         @keyframes writing-glow {
           0%, 100% { box-shadow: 0 0 0 0 rgba(167,139,250,0.6); }
@@ -1706,6 +1782,29 @@ export default function App() {
             })}
           </div>
 
+          <p className="text-center text-sm md:text-base font-black text-slate-600 mb-2">🎮 누구와 할까요?</p>
+          <div className="flex flex-wrap justify-center gap-2 md:gap-3 mb-4">
+            {[
+              { k: 'ai', t: '🤖 AI와 대결 (1명)', on: 'bg-red-500 border-red-600 text-white' },
+              { k: 'friend', t: '👫 친구와 대결 (2명)', on: 'bg-pink-500 border-pink-600 text-white' },
+            ].map((o) => (
+              <button
+                key={o.k}
+                onClick={() => setOpponent(o.k)}
+                className={`px-5 py-2 rounded-full font-black text-sm md:text-lg border-2 transition-all shadow-[0_3px_0_0_rgba(0,0,0,0.15)] active:translate-y-0.5 active:shadow-none ${
+                  opponent === o.k ? o.on : 'bg-white text-slate-400 border-slate-300 opacity-70'
+                }`}
+              >
+                {opponent === o.k ? '✅ ' : ''}{o.t}
+              </button>
+            ))}
+          </div>
+          {vsFriend && (
+            <p className="text-center text-xs md:text-sm font-bold text-pink-600 -mt-2 mb-3">
+              한 기기로 번갈아 해요 · 👦 1번 친구(파랑) vs 👧 2번 친구(분홍) · 각자 자기 차례에 돌림판을 돌리고 미션을 해요
+            </p>
+          )}
+
           <p className="text-center text-base md:text-lg font-black text-emerald-800">
             선택 <span className="text-amber-600">{unitCount}개</span> 단원 · 단원당 약{' '}
             <span className="text-amber-600">{perUnitCells}칸</span>
@@ -1716,12 +1815,21 @@ export default function App() {
         </div>
       )}
 
-      {gameState === 'playing' && (
-        <div className="w-full max-w-6xl bg-white/95 p-4 rounded-2xl shadow-[0_4px_0_0_rgba(0,0,0,0.2)] mb-4 flex justify-between items-center border-l-8 border-emerald-700 z-10">
+      {gameState === 'playing' && (() => {
+        const human = turn === 'player' || vsFriend; // 사람이 주사위를 굴리는 차례
+        const curRest = turn === 'player' ? playerRest : aiRest;
+        const curCoins = turn === 'player' ? coins : aiCoins;
+        const busy = isMoving || showDicePopup || actionPopup || catchEvent;
+        return (
+        <div className={`w-full max-w-6xl bg-white/95 p-4 rounded-2xl shadow-[0_4px_0_0_rgba(0,0,0,0.2)] mb-4 flex justify-between items-center border-l-8 z-10 ${turn === 'player' ? 'border-blue-500' : vsFriend ? 'border-pink-500' : 'border-red-500'}`}>
           <div className="text-xl font-bold w-1/3 flex items-center gap-2">
             {turn === 'player' ? (
               <span className="bg-blue-100 text-blue-800 px-3 py-1 rounded-lg border-2 border-blue-300 shadow-sm flex items-center gap-2">
-                👦 내 차례
+                👦 {vsFriend ? '1번 친구 차례' : '내 차례'}
+              </span>
+            ) : vsFriend ? (
+              <span className="bg-pink-100 text-pink-800 px-3 py-1 rounded-lg border-2 border-pink-300 shadow-sm flex items-center gap-2">
+                👧 2번 친구 차례
               </span>
             ) : (
               <span className="bg-red-100 text-red-800 px-3 py-1 rounded-lg border-2 border-red-300 shadow-sm flex items-center gap-2 animate-pulse">
@@ -1732,7 +1840,7 @@ export default function App() {
 
           <div className="w-1/3 flex justify-center items-center gap-2 flex-wrap">
             <div className="text-base md:text-lg bg-yellow-100 text-yellow-800 border-2 border-yellow-400 px-3 py-2 rounded-xl font-black shadow-sm whitespace-nowrap" title="미션에 성공하면 코인을 받아요">
-              👦 🪙 {coins} <span className="text-yellow-400 mx-1">|</span> 🤖 🪙 {aiCoins}
+              👦 🪙 {coins} <span className="text-yellow-400 mx-1">|</span> {iconOf('ai')} 🪙 {aiCoins}
             </div>
             {diceResult && !showDicePopup && (
               <div className="text-lg bg-cyan-100 text-cyan-900 border-2 border-cyan-300 px-6 py-2 rounded-xl font-black shadow-sm transition-all">
@@ -1742,17 +1850,17 @@ export default function App() {
           </div>
 
           <div className="w-1/3 flex justify-end relative">
-            {turn === 'player' && !isMoving && !showDicePopup && !actionPopup && !catchEvent && !playerRest && (
+            {human && !busy && !curRest && (
               <div className="absolute -top-10 right-0 md:-top-12 whitespace-nowrap text-xs md:text-sm font-bold text-amber-700 animate-bounce bg-amber-100 px-3 py-1 rounded-full border border-amber-300 shadow-sm z-20">
-                내가 주사위 굴리기 버튼을 눌러서 시작해봅시다! 👇
+                {vsFriend ? `${iconOf(turn)} ${nameOf(turn)}, 주사위를 굴려요! 👇` : '내가 주사위 굴리기 버튼을 눌러서 시작해봅시다! 👇'}
               </div>
             )}
-            {turn === 'player' && !playerRest && (
+            {human && !curRest && (
               <button
                 onClick={() => setSuperPicker(true)}
-                disabled={coins < SUPER_DICE_COST || isMoving || showDicePopup || actionPopup || catchEvent}
+                disabled={curCoins < SUPER_DICE_COST || busy}
                 className={`mr-2 px-3 md:px-4 py-3 rounded-2xl font-black text-sm md:text-base transition-all border-2 whitespace-nowrap ${
-                  coins >= SUPER_DICE_COST && !isMoving && !showDicePopup && !actionPopup && !catchEvent
+                  curCoins >= SUPER_DICE_COST && !busy
                     ? 'bg-fuchsia-500 hover:bg-fuchsia-400 text-white border-fuchsia-600 shadow-[0_5px_0_0_rgba(162,28,175,1)] active:shadow-none active:translate-y-1 animate-pulse'
                     : 'bg-slate-100 text-slate-400 border-slate-300 cursor-not-allowed'
                 }`}
@@ -1763,25 +1871,26 @@ export default function App() {
             )}
             <button
               onClick={() => handlePlayerTurn()}
-              disabled={(turn !== 'player' && !playerRest) || isMoving || showDicePopup || actionPopup || catchEvent}
+              disabled={!human || busy}
               className={`px-8 py-3 rounded-2xl font-black text-white text-lg transition-all
                 ${
-                  playerRest && turn === 'player'
+                  curRest && human
                     ? 'bg-purple-500 hover:bg-purple-400 border-2 border-purple-600 shadow-[0_5px_0_0_rgba(147,51,234,1)] active:shadow-none active:translate-y-1 cursor-pointer animate-pulse'
-                    : turn === 'player' && !isMoving && !showDicePopup && !actionPopup && !catchEvent
+                    : human && !busy
                       ? 'bg-amber-500 hover:bg-amber-400 border-2 border-amber-600 shadow-[0_5px_0_0_rgba(180,83,9,1)] active:shadow-none active:translate-y-1 cursor-pointer'
                       : 'bg-gray-400 border-2 border-gray-500 shadow-[0_5px_0_0_rgba(107,114,128,1)] cursor-not-allowed opacity-80'
                 }`}
             >
-              {playerRest && turn === 'player'
+              {curRest && human
                 ? '쿨쿨.. 한 번 쉬기 (턴 넘기기) 💤'
-                : isMoving || showDicePopup || actionPopup || catchEvent
+                : busy
                   ? '기다려주세요...'
                   : '주사위 굴리기'}
             </button>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       <div
         className={`w-full max-w-6xl p-6 md:p-12 rounded-[3rem] shadow-[0_30px_60px_-15px_rgba(0,0,0,0.6)] grid gap-3 md:gap-5 relative z-10 border-[14px] border-[#a0703c] bg-gradient-to-br from-lime-50 to-emerald-100 overflow-visible ${gameState === 'lobby' ? 'mb-24' : ''}`}
@@ -1856,7 +1965,11 @@ export default function App() {
                 )}
                 {isAiHere && (
                   <div className="w-10 h-10 md:w-12 md:h-12 bg-gradient-to-br from-red-400 to-red-700 rounded-full border-[3px] border-white shadow-[0_6px_8px_rgba(0,0,0,0.5),inset_0_4px_4px_rgba(255,255,255,0.4)] flex items-center justify-center text-xl md:text-2xl transition-transform duration-300 z-30 overflow-hidden">
-                    <CellImage src={AI_FRIEND_IMG} alt="AI 친구" fallbackEmoji="🤖" className="w-full h-full object-cover" fallbackClass="text-xl md:text-2xl" />
+                    {vsFriend ? (
+                      <span>👧</span>
+                    ) : (
+                      <CellImage src={AI_FRIEND_IMG} alt="AI 친구" fallbackEmoji="🤖" className="w-full h-full object-cover" fallbackClass="text-xl md:text-2xl" />
+                    )}
                   </div>
                 )}
               </div>
@@ -1971,6 +2084,7 @@ export default function App() {
                 { n: '2', c: 'bg-cyan-100 border-cyan-300 text-cyan-800', t: '🎤 질문·대답을 직접 녹음하면 정확도(%)를 알려줘요.' },
                 { n: '3', c: 'bg-teal-100 border-teal-300 text-teal-800', t: '게임 시작! 그림 칸에 멈추면 🎡 미션 돌림판을 내가 눌러 돌려요: 🎤 말하기 · 👂 듣고 고르기 · 💬 대답 고르기 · 🧩 문장 만들기 · ✏️ 빈칸 채우기 · 🍀 럭키(코인 2배)' },
                 { n: '🪙', c: 'bg-yellow-100 border-yellow-300 text-yellow-800', t: '미션에 성공하면 코인 1개! 코인 3개로 ⚡ 슈퍼 주사위를 쓰면 원하는 숫자만큼 움직여요. 🤖 AI도 코인을 모아 슈퍼 주사위를 써요!' },
+                { n: '👫', c: 'bg-pink-100 border-pink-300 text-pink-800', t: "처음 화면에서 '친구와 대결(2명)'을 고르면 두 친구가 한 기기로 번갈아 주사위를 굴리고 미션을 해요." },
                 { n: '⬆️', c: 'bg-green-100 border-green-300 text-green-800', t: '초록 사다리 칸에 멈추면 적힌 칸으로 쭉 올라가요! 빨간 미끄럼틀 칸에 멈추면 적힌 칸으로 슝~ 내려가요.' },
                 { n: '🏁', c: 'bg-rose-100 border-rose-300 text-rose-800', t: 'FINISH 는 딱 맞게 도착해야 해요. 넘치면 남은 칸만큼 뒤로! 상대에게 잡히면 뒤로 3칸.' },
                 { n: '4', c: 'bg-amber-100 border-amber-300 text-amber-800', t: '정확히 말하고 통과하면 ⭐ 별 스티커를 모아요.' },
@@ -2048,9 +2162,9 @@ export default function App() {
                         🔊 질문 듣기
                       </button>
                     </div>
-                    <p className="text-2xl md:text-3xl font-black text-slate-800 leading-snug">
+                    <div className="nb text-left">
                       <ClickableWords text={previewCell.question} onWord={(w) => { speakText(w); setWordHint({ word: w, meaning: lookupMeaning(w) }); }} />
-                    </p>
+                    </div>
                   </div>
                   <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-4">
                     <div className="flex items-center justify-between gap-2 mb-1">
@@ -2062,9 +2176,9 @@ export default function App() {
                         🔊 대답 듣기
                       </button>
                     </div>
-                    <p className="text-2xl md:text-3xl font-black text-slate-800 leading-snug">
+                    <div className="nb text-left">
                       <ClickableWords text={previewCell.answer} onWord={(w) => { speakText(w); setWordHint({ word: w, meaning: lookupMeaning(w) }); }} />
-                    </p>
+                    </div>
                   </div>
                 </div>
 
@@ -2179,7 +2293,7 @@ export default function App() {
                       ✏️ 공책에 두 문장을 따라 써보세요 (빈칸은 알맞은 단어로 채우기)
                     </p>
 
-                    <div className="bg-white border-2 border-violet-200 rounded-2xl text-left text-3xl font-black text-slate-800 eng-paper">
+                    <div className="nb border-2 border-violet-200 rounded-2xl text-left">
                       <p>
                         <ClickableWords
                           text={previewCell.question}
@@ -2194,7 +2308,7 @@ export default function App() {
                     {writeRevealed && (
                       <div className="mt-4 bg-green-50 border-2 border-green-300 rounded-2xl p-3 text-left">
                         <p className="text-xs font-black text-green-600 uppercase tracking-wide mb-2">정답</p>
-                        <div className="bg-white border border-green-200 rounded-xl text-3xl font-black text-slate-800 eng-paper">
+                        <div className="nb border border-green-200 rounded-xl text-left">
                           <p>{previewCell.question}</p>
                           <p>{answerSegs.map((s, i) => renderSeg(s, i, true))}</p>
                         </div>
@@ -2254,12 +2368,14 @@ export default function App() {
       {catchEvent && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[70] p-4 backdrop-blur-sm animate-[fadeIn_0.3s_ease-out]">
           <div className="bg-white rounded-[2rem] p-10 max-w-md w-full text-center shadow-2xl border-8 border-orange-400 transform transition-all scale-100">
-            <div className="text-7xl mb-6 animate-bounce">{catchEvent.victim === 'ai' ? '😆' : '😱'}</div>
+            <div className="text-7xl mb-6 animate-bounce">{vsFriend || catchEvent.victim === 'ai' ? '😆' : '😱'}</div>
             <h2 className="text-3xl font-black mb-4 drop-shadow-sm text-orange-600">
-              {catchEvent.victim === 'ai' ? '잡았다!' : '앗, 잡혔다!'}
+              {vsFriend ? `${iconOf(catchEvent.who)} 잡았다!` : catchEvent.victim === 'ai' ? '잡았다!' : '앗, 잡혔다!'}
             </h2>
             <p className="text-xl font-bold text-gray-700 mb-8 whitespace-pre-line">
-              {catchEvent.victim === 'ai'
+              {vsFriend
+                ? `${nameOf(catchEvent.who)}가 ${nameOf(catchEvent.victim)}를 잡았어요!\n${nameOf(catchEvent.victim)}는 뒤로 ${CATCH_BACK}칸 돌아갑니다.`
+                : catchEvent.victim === 'ai'
                 ? `내가 AI를 잡았어요!\nAI는 뒤로 ${CATCH_BACK}칸 돌아갑니다.`
                 : `AI에게 잡히고 말았어요!\n뒤로 ${CATCH_BACK}칸 돌아갑니다.`}
             </p>
@@ -2288,6 +2404,11 @@ export default function App() {
                   ? '🍌'
                   : '💤')}
             </div>
+            {vsFriend && (
+              <div className={`inline-block mb-2 px-4 py-1 rounded-full font-black text-white ${actionPopup.who === 'player' ? 'bg-blue-500' : 'bg-pink-500'}`}>
+                {iconOf(actionPopup.who)} {nameOf(actionPopup.who)}
+              </div>
+            )}
             <h2 className="text-3xl font-black mb-4 drop-shadow-sm">{getActionMessage()?.title}</h2>
             <p className="text-xl font-bold text-gray-700 mb-8">{getActionMessage()?.desc}</p>
             <button
@@ -2313,7 +2434,19 @@ export default function App() {
             <div className="absolute -top-10 -right-10 w-32 h-32 bg-yellow-300 rounded-full mix-blend-multiply filter blur-xl opacity-70"></div>
             <div className="absolute -bottom-10 -left-10 w-32 h-32 bg-pink-300 rounded-full mix-blend-multiply filter blur-xl opacity-70"></div>
 
-            {rpsState === 'idle' && (
+            {rpsState === 'idle' && vsFriend && (
+              <div className="relative z-10">
+                <h2 className="text-3xl font-black mb-3 text-cyan-800">누가 먼저 할까요?</h2>
+                <p className="text-cyan-600 font-bold mb-6">두 친구가 진짜 가위바위보를 하고, 이긴 친구를 눌러요!</p>
+                <div className="flex flex-col gap-3">
+                  <button onClick={() => { setTurn('player'); setGameState('playing'); }} className="py-4 rounded-2xl font-black text-2xl text-white bg-blue-500 border-b-8 border-blue-700 active:border-b-0 active:translate-y-1">👦 1번 친구 먼저!</button>
+                  <button onClick={() => { setTurn('ai'); setGameState('playing'); }} className="py-4 rounded-2xl font-black text-2xl text-white bg-pink-500 border-b-8 border-pink-700 active:border-b-0 active:translate-y-1">👧 2번 친구 먼저!</button>
+                  <button onClick={() => { setTurn(Math.random() < 0.5 ? 'player' : 'ai'); setGameState('playing'); }} className="py-2 rounded-2xl font-black text-lg text-cyan-700 bg-cyan-50 border-2 border-cyan-300">🎲 랜덤으로 정하기</button>
+                </div>
+              </div>
+            )}
+
+            {rpsState === 'idle' && !vsFriend && (
               <div className="relative z-10">
                 <h2 className="text-3xl font-black mb-4 text-cyan-800">누가 먼저 할까요?</h2>
                 <p className="text-cyan-600 font-bold mb-8">가위바위보로 먼저 시작할 사람을 정해요!</p>
@@ -2379,7 +2512,7 @@ export default function App() {
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4 backdrop-blur-sm">
           <div className="bg-white rounded-[2rem] p-10 max-w-sm w-full text-center shadow-2xl border-8 border-amber-400 transform transition-all scale-110">
             <h2 className="text-3xl font-black mb-12 text-amber-600 drop-shadow-sm">
-              {turn === 'player' ? '👦 내 차례!' : '🤖 AI 차례!'}
+              {vsFriend ? `${iconOf(turn)} ${nameOf(turn)} 차례!` : turn === 'player' ? '👦 내 차례!' : '🤖 AI 차례!'}
             </h2>
 
             <div className="w-32 h-32 relative perspective-1000 mb-12 mx-auto">
@@ -2421,47 +2554,91 @@ export default function App() {
         return (
           <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
             <div className="bg-gradient-to-b from-indigo-50 to-white rounded-[2rem] p-5 md:p-8 max-w-lg w-full text-center shadow-2xl border-8 border-fuchsia-400">
+              {vsFriend && (
+                <div className={`inline-block mb-2 px-4 py-1 rounded-full font-black text-white ${turn === 'player' ? 'bg-blue-500' : 'bg-pink-500'}`}>
+                  {iconOf(turn)} {nameOf(turn)} 차례
+                </div>
+              )}
               <h2 className="text-2xl md:text-3xl font-black text-fuchsia-600 mb-1">🎡 미션 돌림판!</h2>
               <p className="font-bold text-slate-500 mb-3">{wheel.spinning ? '빙글빙글~ 무엇이 나올까요?' : res ? '' : '가운데 버튼을 눌러 돌려요!'}</p>
 
-              <div className="relative mx-auto w-[280px] h-[280px] md:w-[320px] md:h-[320px]">
-                {/* ▼ 바늘 */}
-                <div className="absolute left-1/2 -top-3 -translate-x-1/2 z-20 w-0 h-0 border-l-[16px] border-r-[16px] border-t-[30px] border-l-transparent border-r-transparent border-t-rose-600 drop-shadow-md" />
-                <svg
-                  viewBox="0 0 300 300"
-                  className="w-full h-full drop-shadow-xl"
-                  style={{
-                    transform: `rotate(${wheel.rot}deg)`,
-                    transition: wheel.spinning ? 'transform 3.2s cubic-bezier(0.15, 0.85, 0.2, 1)' : 'none',
-                  }}
+              <div className="relative mx-auto w-[290px] h-[290px] md:w-[340px] md:h-[340px] mt-4">
+                {/* 받침 테두리 */}
+                <div className="absolute -inset-2 rounded-full bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-600 shadow-[0_10px_25px_rgba(0,0,0,0.35)]" />
+                {/* ▼ 바늘 — 못(페그)에 걸릴 때마다 덜컹 */}
+                <div
+                  ref={pointerRef}
+                  className="absolute left-1/2 -top-6 z-20"
+                  style={{ transform: 'translateX(-50%)', transformOrigin: '50% 18px' }}
                 >
-                  <circle cx="150" cy="150" r="149" fill="#7c3aed" />
+                  <svg width="44" height="62" viewBox="0 0 44 62" className="drop-shadow-[0_3px_3px_rgba(0,0,0,0.4)]">
+                    <defs>
+                      <linearGradient id="ptr" x1="0" x2="1">
+                        <stop offset="0" stopColor="#f43f5e" />
+                        <stop offset="1" stopColor="#be123c" />
+                      </linearGradient>
+                    </defs>
+                    <path d="M22 60 L6 22 A17 17 0 1 1 38 22 Z" fill="url(#ptr)" stroke="#fff" strokeWidth="3" strokeLinejoin="round" />
+                    <circle cx="22" cy="18" r="6" fill="#fde047" stroke="#fff" strokeWidth="2" />
+                  </svg>
+                </div>
+                <svg
+                  ref={wheelSvgRef}
+                  viewBox="0 0 300 300"
+                  className="relative w-full h-full"
+                  style={{ transform: `rotate(${wheelRot.current}deg)`, willChange: 'transform' }}
+                >
+                  <defs>
+                    <radialGradient id="sliceShade" cx="50%" cy="50%" r="50%">
+                      <stop offset="0.35" stopColor="#fff" stopOpacity="0.25" />
+                      <stop offset="1" stopColor="#000" stopOpacity="0.12" />
+                    </radialGradient>
+                  </defs>
+                  <circle cx="150" cy="150" r="149" fill="#6d28d9" />
                   {WHEEL.map((w, i) => {
                     const a0 = i * WHEEL_SLICE;
                     const a1 = a0 + WHEEL_SLICE;
-                    const [x0, y0] = pt(a0, 138);
-                    const [x1, y1] = pt(a1, 138);
+                    const [x0, y0] = pt(a0, 140);
+                    const [x1, y1] = pt(a1, 140);
                     const mid = a0 + WHEEL_SLICE / 2;
                     const hit = res && wheel.result === i;
+                    const d = `M150 150 L${x0} ${y0} A140 140 0 0 1 ${x1} ${y1} Z`;
                     return (
-                      <g key={i}>
-                        <path d={`M150 150 L${x0} ${y0} A138 138 0 0 1 ${x1} ${y1} Z`} fill={w.color} stroke="#fff" strokeWidth="3" opacity={res && !hit ? 0.45 : 1} />
+                      <g key={i} opacity={res && !hit ? 0.35 : 1}>
+                        <path d={d} fill={w.color} />
+                        <path d={d} fill="url(#sliceShade)" />
+                        {hit && <path d={d} fill="none" stroke="#fef08a" strokeWidth="7" className="animate-pulse" />}
                         <g transform={`rotate(${mid} 150 150)`}>
-                          <text x="150" y="68" textAnchor="middle" dominantBaseline="middle" fontSize="36">{w.icon}</text>
+                          <circle cx="150" cy="62" r="25" fill="#fff" opacity="0.35" />
+                          <text x="150" y="64" textAnchor="middle" dominantBaseline="middle" fontSize="34">{w.icon}</text>
                         </g>
                       </g>
                     );
                   })}
-                  {Array.from({ length: 16 }, (_, i) => {
-                    const [x, y] = pt(i * 22.5, 144);
-                    return <circle key={i} cx={x} cy={y} r="4" fill={i % 2 ? '#fde047' : '#fff'} className={wheel.spinning ? 'animate-pulse' : ''} />;
+                  {/* 칸 사이 하얀 선 */}
+                  {WHEEL.map((_, i) => {
+                    const [x, y] = pt(i * WHEEL_SLICE, 140);
+                    return <line key={`l${i}`} x1="150" y1="150" x2={x} y2={y} stroke="#fff" strokeWidth="3" />;
+                  })}
+                  <circle cx="150" cy="150" r="140" fill="none" stroke="#fff" strokeWidth="3" />
+                  {/* 바늘이 걸리는 금색 못 */}
+                  {WHEEL.map((_, i) => {
+                    const [x, y] = pt(i * WHEEL_SLICE, 140);
+                    return <circle key={`p${i}`} cx={x} cy={y} r="6" fill="#fbbf24" stroke="#fff" strokeWidth="2" />;
+                  })}
+                  {/* 반짝 전구 */}
+                  {WHEEL.map((_, i) => {
+                    const [x, y] = pt(i * WHEEL_SLICE + WHEEL_SLICE / 2, 146);
+                    return <circle key={`b${i}`} cx={x} cy={y} r="3" fill="#fff" className={wheel.spinning ? 'animate-pulse' : ''} />;
                   })}
                 </svg>
+                {/* 유리 반사광 (돌지 않아요) */}
+                <div className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(ellipse_at_30%_20%,rgba(255,255,255,0.45),rgba(255,255,255,0)_45%)]" />
                 <button
                   onClick={spinWheel}
                   disabled={wheel.spinning || wheel.result !== null}
-                  className={`absolute inset-0 m-auto w-[72px] h-[72px] md:w-20 md:h-20 rounded-full border-[5px] border-white font-black text-white text-lg shadow-[0_6px_0_0_rgba(0,0,0,0.25)] z-10 transition-all ${
-                    wheel.spinning || wheel.result !== null ? 'bg-slate-400' : 'bg-gradient-to-b from-rose-400 to-rose-600 hover:scale-105 active:translate-y-1 animate-pulse'
+                  className={`absolute inset-0 m-auto w-[76px] h-[76px] md:w-[86px] md:h-[86px] rounded-full border-[5px] border-amber-200 font-black text-white text-lg shadow-[0_6px_0_0_rgba(0,0,0,0.25)] z-10 transition-all ${
+                    wheel.spinning || wheel.result !== null ? 'bg-gradient-to-b from-slate-400 to-slate-500' : 'bg-gradient-to-b from-rose-400 to-rose-600 hover:scale-105 active:translate-y-1 animate-pulse'
                   }`}
                 >
                   {wheel.spinning ? '🌀' : wheel.result !== null ? '⭐' : 'START!'}
@@ -2500,7 +2677,10 @@ export default function App() {
         return (
           <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
             <div className="bg-white rounded-[2rem] p-5 md:p-8 max-w-2xl w-full text-center shadow-2xl border-8 border-fuchsia-400 max-h-[94vh] overflow-y-auto">
-              <div className="flex items-center justify-center gap-2 mb-3">
+              <div className="flex items-center justify-center gap-2 mb-3 flex-wrap">
+                {vsFriend && (
+                  <span className={`text-white font-black px-3 py-1 rounded-full ${turn === 'player' ? 'bg-blue-500' : 'bg-pink-500'}`}>{iconOf(turn)} {nameOf(turn)}</span>
+                )}
                 <span className={`${info.color} text-white font-black px-4 py-1 rounded-full text-lg`}>{info.icon} {info.name}</span>
                 <span className={`text-sm font-black px-3 py-1 rounded-xl border-2 ${UNIT_COLORS[c.unit] || ''}`}>{c.unit}</span>
                 {mission.lucky && <span className="text-sm font-black px-3 py-1 rounded-xl bg-green-100 border-2 border-green-400 text-green-700">🍀 코인 ×2</span>}
@@ -2513,11 +2693,11 @@ export default function App() {
                     <CellImage src={c.image} alt="" fallbackEmoji={c.emoji} className="w-28 h-28 md:w-36 md:h-36 object-contain" fallbackClass="text-7xl" />
                     <div className="text-left">
                       <p className="text-xs font-black text-blue-500">Question</p>
-                      <p className="text-2xl md:text-3xl font-black text-slate-800">{c.question}</p>
+                      <div className="nb nb-sm mb-1">{c.question}</div>
                       <button onClick={() => speakText(c.question)} className="mt-2 text-sm font-black text-blue-700 bg-blue-100 border border-blue-300 px-3 py-1 rounded-full">🔊 질문 듣기</button>
                     </div>
                   </div>
-                  <div className="bg-rose-50 border-4 border-rose-200 rounded-2xl p-4 mb-4 text-2xl md:text-3xl font-black text-slate-800">
+                  <div className="nb border-4 border-rose-200 rounded-2xl mb-4 text-center">
                     {mission.segs.map((g, i) => {
                       if (g.type !== 'blank') return <span key={i}>{g.text}</span>;
                       if (g.idx !== mission.targetIdx) return <span key={i}>{`${g.pre}${g.core}${g.post}`}</span>;
@@ -2525,9 +2705,9 @@ export default function App() {
                         <span key={i}>
                           {g.pre}
                           {mission.done ? (
-                            <span className="text-green-600 underline decoration-green-400 decoration-4">{g.core}</span>
+                            <span className="text-green-600">{g.core}</span>
                           ) : (
-                            <span className="inline-block min-w-[4ch] border-b-4 border-rose-400 mx-1 text-rose-300">?</span>
+                            <span className="inline-block min-w-[3.5ch] text-center text-rose-400 bg-rose-100/70 rounded">?</span>
                           )}
                           {g.post}
                         </span>
@@ -2540,11 +2720,11 @@ export default function App() {
                         key={w}
                         onClick={() => pickBlank(w)}
                         disabled={!!mission.done}
-                        className={`text-2xl font-black px-5 py-2 rounded-xl border-b-4 transition-all ${
-                          mission.wrong === w ? 'bg-slate-100 text-slate-300 border-slate-200 line-through' : 'bg-rose-500 text-white border-rose-700 hover:bg-rose-400 active:translate-y-1 active:border-b-0'
+                        className={`rounded-xl border-4 border-b-8 transition-all ${
+                          mission.wrong === w ? 'border-slate-200 opacity-30 line-through' : 'border-rose-400 hover:-translate-y-0.5 active:translate-y-1 active:border-b-4'
                         }`}
                       >
-                        {w}
+                        <span className="nb nb-chip">{w}</span>
                       </button>
                     ))}
                   </div>
@@ -2585,7 +2765,7 @@ export default function App() {
                     <CellImage src={c.image} alt="" fallbackEmoji={c.emoji} className="w-32 h-32 md:w-40 md:h-40 object-contain" fallbackClass="text-7xl" />
                     <div className="text-left">
                       <p className="text-xs font-black text-blue-500">Question</p>
-                      <p className="text-2xl md:text-3xl font-black text-slate-800">{c.question}</p>
+                      <div className="nb nb-sm mb-1">{c.question}</div>
                       <button onClick={() => speakText(c.question)} className="mt-2 text-sm font-black text-blue-700 bg-blue-100 border border-blue-300 px-3 py-1 rounded-full">🔊 질문 듣기</button>
                     </div>
                   </div>
@@ -2597,11 +2777,11 @@ export default function App() {
                         <button
                           key={a}
                           onClick={() => pickChoose(a)}
-                          className={`w-full text-xl md:text-2xl font-black py-3 px-4 rounded-2xl border-4 transition-all ${
-                            right ? 'bg-green-100 border-green-500 text-green-800' : wrong ? 'bg-rose-50 border-rose-300 text-rose-300 line-through' : 'bg-amber-50 border-amber-300 text-slate-800 hover:bg-amber-100'
+                          className={`w-full p-1 rounded-2xl border-4 transition-all text-left ${
+                            right ? 'border-green-500 ring-4 ring-green-200' : wrong ? 'border-rose-300 opacity-40 line-through' : 'border-amber-300 hover:border-amber-500 hover:-translate-y-0.5'
                           }`}
                         >
-                          {a}
+                          <div className="nb nb-sm">{a}</div>
                         </button>
                       );
                     })}
@@ -2615,19 +2795,17 @@ export default function App() {
                     <CellImage src={c.image} alt="" fallbackEmoji={c.emoji} className="w-28 h-28 md:w-32 md:h-32 object-contain" fallbackClass="text-7xl" />
                     <div className="text-left">
                       <p className="text-xs font-black text-blue-500">Question</p>
-                      <p className="text-2xl md:text-3xl font-black text-slate-800">{c.question}</p>
+                      <div className="nb nb-sm mb-1">{c.question}</div>
                       <button onClick={() => speakText(c.question)} className="mt-2 text-sm font-black text-blue-700 bg-blue-100 border border-blue-300 px-3 py-1 rounded-full">🔊 질문 듣기</button>
                     </div>
                   </div>
-                  <div className={`min-h-[64px] rounded-2xl border-4 border-dashed p-3 mb-4 flex flex-wrap gap-2 justify-center items-center ${mission.done === 'ok' ? 'border-green-400 bg-green-50' : 'border-violet-300 bg-violet-50'}`}>
+                  <div className={`nb rounded-2xl border-4 border-dashed mb-4 text-center ${mission.done === 'ok' ? 'border-green-400' : 'border-violet-300'}`}>
                     {mission.done === 'fail' ? (
-                      <span className="text-2xl font-black text-green-700">{mission.sentence}</span>
+                      <span className="text-green-600">{mission.sentence}</span>
                     ) : mission.picked.length ? (
-                      mission.picked.map((p) => (
-                        <span key={p.id} className="text-2xl font-black text-slate-800 bg-white border-2 border-violet-300 rounded-xl px-3 py-1">{p.w}</span>
-                      ))
+                      <span className={mission.done === 'ok' ? 'text-green-600' : ''}>{mission.picked.map((p) => p.w).join(' ')}</span>
                     ) : (
-                      <span className="text-slate-400 font-bold">낱말 카드를 순서대로 눌러요 👇</span>
+                      <span className="nb-hint">낱말 카드를 순서대로 눌러요 👇</span>
                     )}
                   </div>
                   <div className="flex flex-wrap gap-2 justify-center">
@@ -2638,11 +2816,11 @@ export default function App() {
                           key={ch.id}
                           onClick={() => pickChip(ch)}
                           disabled={used || !!mission.done}
-                          className={`text-2xl font-black px-4 py-2 rounded-xl border-b-4 transition-all ${
-                            used ? 'bg-slate-100 text-slate-300 border-slate-200' : 'bg-violet-500 text-white border-violet-700 hover:bg-violet-400 active:translate-y-1 active:border-b-0'
+                          className={`rounded-xl border-4 border-b-8 transition-all ${
+                            used ? 'border-slate-200 opacity-30' : 'border-violet-400 hover:-translate-y-0.5 active:translate-y-1 active:border-b-4'
                           }`}
                         >
-                          {ch.w}
+                          <span className="nb nb-chip">{ch.w}</span>
                         </button>
                       );
                     })}
@@ -2677,7 +2855,7 @@ export default function App() {
                   className="text-4xl font-black py-4 rounded-2xl bg-fuchsia-50 border-4 border-fuchsia-300 text-fuchsia-700 hover:bg-fuchsia-100 active:translate-y-1"
                 >
                   {n}
-                  <span className="block text-xs font-bold text-slate-400">→ {(() => { const m = planMove(playerPos, n); return m.bounceTo ?? m.newPos; })()}번</span>
+                  <span className="block text-xs font-bold text-slate-400">→ {(() => { const m = planMove(turn === 'ai' ? aiPos : playerPos, n); return m.bounceTo ?? m.newPos; })()}번</span>
                 </button>
               ))}
             </div>
@@ -2688,7 +2866,12 @@ export default function App() {
 
       {gameState === 'speaking' && currentTask && (
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-[2rem] p-6 md:p-10 max-w-lg w-full text-center shadow-2xl border-8 border-blue-400">
+          <div className="bg-white rounded-[2rem] p-6 md:p-10 max-w-lg w-full text-center shadow-2xl border-8 border-blue-400 max-h-[94vh] overflow-y-auto">
+            {vsFriend && (
+              <div className={`inline-block mb-3 px-4 py-1 rounded-full font-black text-white ${turn === 'player' ? 'bg-blue-500' : 'bg-pink-500'}`}>
+                {iconOf(turn)} {nameOf(turn)} 차례 · 🎤 말하기
+              </div>
+            )}
             {currentTask.mode === 'qna' ? (
               <div className="mb-6 bg-blue-50 p-6 rounded-3xl border-2 border-blue-100 relative">
                 <div className="flex justify-center items-center gap-4 mb-4">
@@ -2732,12 +2915,12 @@ export default function App() {
                 {currentTask.cell.say === 'q' ? (
                   <>
                     <p className="text-blue-500 font-bold mb-2 uppercase tracking-wide">🙋 그림을 보고 제안해 보세요!</p>
-                    <h3 className="text-3xl font-black text-slate-800">"How about ~ing?"</h3>
+                    <div className="nb text-center mx-auto">How about ~ing?</div>
                   </>
                 ) : (
                   <>
-                    <p className="text-blue-500 font-bold mb-2 uppercase tracking-wide">🤖 AI 친구의 질문:</p>
-                    <h3 className="text-3xl font-black text-slate-800">"{currentTask.question}"</h3>
+                    <p className="text-blue-500 font-bold mb-2 uppercase tracking-wide">{vsFriend ? '🔊 질문:' : '🤖 AI 친구의 질문:'}</p>
+                    <div className="nb text-center mx-auto">{currentTask.question}</div>
                     <button
                       onClick={() => speakText(currentTask.question)}
                       className="mt-4 text-sm text-blue-600 bg-white border border-blue-200 hover:bg-blue-100 px-4 py-2 rounded-full transition-colors font-bold shadow-sm"
@@ -2824,7 +3007,11 @@ export default function App() {
 
               <div className="bg-white p-6 rounded-2xl border-2 border-red-200 shadow-md relative">
                 <div className="absolute -top-3 left-1/2 -translate-x-1/2 w-6 h-6 bg-white border-t-2 border-l-2 border-red-200 rotate-45"></div>
-                <p className="text-3xl font-black text-slate-800 transition-all duration-300">{aiSpeechText}</p>
+                {aiSpeechText.startsWith('"') ? (
+                  <div className="nb nb-sm text-center">{aiSpeechText.replace(/^"|"$/g, '')}</div>
+                ) : (
+                  <p className="text-2xl font-black text-slate-800 transition-all duration-300">{aiSpeechText}</p>
+                )}
               </div>
             </div>
           </div>
@@ -2836,7 +3023,9 @@ export default function App() {
           <div className="bg-white rounded-[2rem] p-10 max-w-md w-full text-center shadow-2xl border-8 border-amber-400">
             <div className="text-8xl mb-6 animate-bounce">🏆</div>
             <h2 className="text-4xl font-black mb-2 text-transparent bg-clip-text bg-gradient-to-r from-cyan-500 to-blue-500">
-              {playerPos >= board.length - 1 ? '나의 승리!' : 'AI의 승리!'}
+              {vsFriend
+                ? `${playerPos >= board.length - 1 ? '👦 1번 친구' : '👧 2번 친구'}의 승리!`
+                : playerPos >= board.length - 1 ? '나의 승리!' : 'AI의 승리!'}
             </h2>
             <p className="text-lg font-bold text-slate-500 mb-8">정말 멋진 게임이었어요!</p>
             <button

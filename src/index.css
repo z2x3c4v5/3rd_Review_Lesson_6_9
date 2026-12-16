@@ -6,3 +6,29 @@
   from { opacity: 0; transform: scale(0.95); }
   to { opacity: 1; transform: scale(1); }
 }
+
+/* ---------- 영어 공책 (4선) — Meet My Friends 와 같은 선 ----------
+ * Andika 글꼴 크기에 맞춘 선: 윗선(키 큰 글자) · 가운데 선(x 높이) · 빨간 밑줄(글자가 앉는 선) · 아랫선(꼬리)
+ * 줄 높이 2em → 윗선 .625em, 가운데 .915em, 밑줄 1.415em, 아랫선 1.655em
+ * 영어 문장은 모두 이 공책 위에 나와요.
+ */
+.nb {
+  --nb-line: #9bb7d9; --nb-mid: #c9d8ec; --nb-base: #f08a8a;
+  font-family: "Andika", "Comic Sans MS", "Comic Neue", sans-serif; font-weight: 700; font-size: 30px; line-height: 2em;
+  color: #1f2a44; padding: 0 10px; background-color: #fff; border-radius: 10px;
+  background-image:
+    linear-gradient(to bottom, transparent calc(.625em - 1px), var(--nb-line) calc(.625em - 1px), var(--nb-line) calc(.625em + 1px), transparent calc(.625em + 1px)),
+    linear-gradient(to bottom, transparent calc(.915em - 1px), var(--nb-mid) calc(.915em - 1px), var(--nb-mid) calc(.915em + 1px), transparent calc(.915em + 1px)),
+    linear-gradient(to bottom, transparent calc(1.415em - 1px), var(--nb-base) calc(1.415em - 1px), var(--nb-base) calc(1.415em + 1px), transparent calc(1.415em + 1px)),
+    linear-gradient(to bottom, transparent calc(1.655em - 1px), var(--nb-line) calc(1.655em - 1px), var(--nb-line) calc(1.655em + 1px), transparent calc(1.655em + 1px));
+  background-size: 100% 2em; background-repeat: repeat-y;
+}
+.nb p { margin: 0; }
+.nb-sm { font-size: 24px; }
+.nb-chip { display: inline-block; font-size: 26px; padding: 0 12px; }
+.nb-hint { font-family: inherit; font-size: 14px; color: #94a3b8; }
+@media (max-width: 760px) {
+  .nb { font-size: 22px; }
+  .nb-sm { font-size: 19px; }
+  .nb-chip { font-size: 21px; padding: 0 8px; }
+}
