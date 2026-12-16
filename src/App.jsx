@@ -655,7 +655,7 @@ export default function App() {
   const activeRef = useRef('player'); // 지금 미션 중인 사람
   const other = (w) => (w === 'player' ? 'ai' : 'player');
   const nameOf = (w) => (vsFriend ? (w === 'player' ? '1번 친구' : '2번 친구') : w === 'player' ? '나' : 'AI');
-  const iconOf = (w) => (vsFriend ? tokens[w] : w === 'player' ? '👦' : '🤖');
+  const iconOf = (w) => (w === 'player' ? tokens.player : vsFriend ? tokens.ai : '🤖');
   const addCoins = (w, n) => (w === 'player' ? setCoins : setAiCoins)((c) => c + n);
   const [mission, setMission] = useState(null);
   const [coins, setCoins] = useState(0);
@@ -1886,18 +1886,23 @@ export default function App() {
             ))}
           </div>
           {vsFriend && (
-            <>
               <p className="text-center text-xs md:text-sm font-bold text-pink-600 -mt-2 mb-3">
                 한 기기로 번갈아 해요 · 1번 친구(파랑) vs 2번 친구(분홍) · 각자 자기 차례에 돌림판을 돌리고 미션을 해요
               </p>
-              {/* 🐾 내 말 고르기 */}
-              <div className="grid md:grid-cols-2 gap-3 mb-4">
-                {[
-                  { w: 'player', name: '1번 친구', ring: 'border-blue-400 bg-blue-50', on: 'from-blue-400 to-blue-700', txt: 'text-blue-700' },
-                  { w: 'ai', name: '2번 친구', ring: 'border-pink-400 bg-pink-50', on: 'from-pink-400 to-pink-600', txt: 'text-pink-700' },
-                ].map((o) => {
+          )}
+          {(
+            <>
+              {/* 🐾 내 말 고르기 (AI 대결: 나만 / 친구 대결: 두 명 모두) */}
+              <div className={`grid gap-3 mb-4 ${vsFriend ? 'md:grid-cols-2' : 'max-w-3xl mx-auto'}`}>
+                {(vsFriend
+                  ? [
+                      { w: 'player', name: '1번 친구', ring: 'border-blue-400 bg-blue-50', on: 'from-blue-400 to-blue-700', txt: 'text-blue-700' },
+                      { w: 'ai', name: '2번 친구', ring: 'border-pink-400 bg-pink-50', on: 'from-pink-400 to-pink-600', txt: 'text-pink-700' },
+                    ]
+                  : [{ w: 'player', name: '나', ring: 'border-blue-400 bg-blue-50', on: 'from-blue-400 to-blue-700', txt: 'text-blue-700' }]
+                ).map((o) => {
                   const mine = tokens[o.w];
-                  const theirs = tokens[other(o.w)];
+                  const theirs = vsFriend ? tokens[other(o.w)] : null;
                   return (
                     <div key={o.w} className={`rounded-2xl border-4 ${o.ring} p-3`}>
                       <p className={`text-center font-black ${o.txt} mb-2`}>
@@ -2609,7 +2614,7 @@ export default function App() {
 
                 <div className="flex justify-center items-center gap-6 mb-8 w-full px-4">
                   <div className="flex flex-col items-center flex-1">
-                    <span className="text-slate-500 mb-2 font-bold text-lg">👦 나</span>
+                    <span className="text-slate-500 mb-2 font-bold text-lg">{iconOf('player')} 나</span>
                     <div className="text-6xl bg-blue-50 w-full py-6 rounded-3xl border-4 border-blue-200 shadow-inner">
                       {RPS_EMOJI[playerChoice]}
                     </div>
@@ -2642,7 +2647,7 @@ export default function App() {
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4 backdrop-blur-sm">
           <div className="bg-white rounded-[2rem] p-10 max-w-sm w-full text-center shadow-2xl border-8 border-amber-400 transform transition-all scale-110">
             <h2 className="text-3xl font-black mb-12 text-amber-600 drop-shadow-sm">
-              {vsFriend ? `${iconOf(turn)} ${nameOf(turn)} 차례!` : turn === 'player' ? '👦 내 차례!' : '🤖 AI 차례!'}
+              {vsFriend ? `${iconOf(turn)} ${nameOf(turn)} 차례!` : turn === 'player' ? `${iconOf('player')} 내 차례!` : '🤖 AI 차례!'}
             </h2>
 
             <div className="w-32 h-32 relative perspective-1000 mb-12 mx-auto">
