@@ -455,8 +455,21 @@ const MISSION_TYPES = [
   { key: 'listen', icon: '👂', name: '듣고 그림 고르기', desc: '문장을 잘 듣고 알맞은 그림을 골라요', color: 'bg-emerald-500' },
   { key: 'choose', icon: '💬', name: '대답 고르기', desc: '그림을 보고 알맞은 대답을 골라요', color: 'bg-amber-500' },
   { key: 'order', icon: '🧩', name: '문장 만들기', desc: '낱말 카드를 순서대로 눌러 문장을 만들어요', color: 'bg-violet-500' },
+  { key: 'blank', icon: '✏️', name: '빈칸 채우기', desc: '빈칸에 들어갈 알맞은 낱말을 골라요', color: 'bg-rose-500' },
 ];
-const MISSION_BAG = ['speak', 'speak', 'listen', 'choose', 'order'];
+// 🎡 돌림판 8칸 (학생이 눌러서 돌려요). 🍀 럭키 = 미션은 무작위, 성공하면 코인 2배!
+const WHEEL = [
+  { key: 'speak', icon: '🎤', label: '말하기', color: '#38bdf8' },
+  { key: 'listen', icon: '👂', label: '듣고 고르기', color: '#34d399' },
+  { key: 'choose', icon: '💬', label: '대답 고르기', color: '#fbbf24' },
+  { key: 'order', icon: '🧩', label: '문장 만들기', color: '#a78bfa' },
+  { key: 'lucky', icon: '🍀', label: '럭키 ×2', color: '#4ade80' },
+  { key: 'blank', icon: '✏️', label: '빈칸 채우기', color: '#fb7185' },
+  { key: 'speak', icon: '🎤', label: '말하기', color: '#38bdf8' },
+  { key: 'listen', icon: '👂', label: '듣고 고르기', color: '#34d399' },
+];
+const WHEEL_SLICE = 360 / WHEEL.length;
+const LUCKY_POOL = ['speak', 'listen', 'choose', 'order', 'blank'];
 // 슈퍼 주사위(원하는 숫자 고르기)에 필요한 코인 수
 const SUPER_DICE_COST = 3;
 
@@ -493,6 +506,17 @@ const buildMission = (cell, type) => {
     let chips = mixUp(words);
     for (let k = 0; k < 6 && words.length > 1 && chips.every((c, i) => c.id === i); k++) chips = mixUp(words);
     return { ...base, sentence, chips };
+  }
+  if (type === 'blank') {
+    const segs = parseForBlanks(cell.answer);
+    const blanks = segs.filter((x) => x.type === 'blank');
+    const target = blanks[Math.floor(Math.random() * blanks.length)];
+    const low = (w) => w.toLowerCase();
+    const wordsOf = (list) => [...new Set(list.flatMap((x) => parseForBlanks(x.answer).filter((g) => g.type === 'blank').map((g) => g.core)))];
+    let others = wordsOf(pool).filter((w) => low(w) !== low(target.core));
+    if (others.length < 2) others = [...others, ...wordsOf(Object.values(UNIT_POOLS).flat()).filter((w) => low(w) !== low(target.core) && !others.includes(w))];
+    const options = mixUp([target.core, ...mixUp(others).slice(0, 2)]);
+    return { ...base, segs, targetIdx: target.idx, options };
   }
   return base;
 };
@@ -565,7 +589,10 @@ export default function App() {
   const [currentTask, setCurrentTask] = useState(null);
 
   // 🎰 미션 룰렛 · 🪙 코인 · ⚡ 슈퍼 주사위
-  const [roulette, setRoulette] = useState(null); // { idx, final }
+  const [wheel, setWheel] = useState(null); // { cell, rot, spinning, result }
+  const wheelRot = useRef(0);
+  const luckyRef = useRef(false); // 🍀 럭키(코인 2배) 미션 중인지
+  const [aiCoins, setAiCoins] = useState(0);
   const [mission, setMission] = useState(null);
   const [coins, setCoins] = useState(0);
   const [superPicker, setSuperPicker] = useState(false);
@@ -811,9 +838,34 @@ export default function App() {
       return;
     }
     setIsMoving(true);
-    const dice = rollDice();
+    let dice = rollDice();
+    // 🤖 AI도 코인 3개가 있으면 슈퍼 주사위! (FINISH > 사다리 > 나 잡기 순서로 노려요)
+    if (aiCoins >= SUPER_DICE_COST) {
+      const n = chooseAiSuperDice();
+      if (n) {
+        dice = n;
+        setAiCoins((c) => c - SUPER_DICE_COST);
+        setToast(`🤖 AI가 ⚡ 슈퍼 주사위로 ${n}을(를) 골랐어요!`);
+      }
+    }
     const { newPos, bounceTo } = planMove(aiPos, dice);
     startDiceRoll('ai', dice, newPos, bounceTo);
+  };
+
+  const chooseAiSuperDice = () => {
+    const last = board.length - 1;
+    let best = null;
+    let bestScore = 0;
+    for (let n = 1; n <= 6; n++) {
+      const { newPos, bounceTo } = planMove(aiPos, n);
+      const dest = bounceTo ?? newPos;
+      let score = 0;
+      if (dest === last) score = 100;
+      else if (LADDERS[dest] !== undefined) score = 50 + (LADDERS[dest] - dest);
+      else if (dest === playerPos && dest !== 0) score = 30;
+      if (score > bestScore) { bestScore = score; best = n; }
+    }
+    return best;
   };
 
   const processCellLanding = (pos, who) => {
@@ -934,39 +986,49 @@ export default function App() {
     }
   };
 
-  // 🎰 룰렛을 돌려 미션을 정해요
+  // 🎡 돌림판: 그림 칸에 멈추면 돌림판이 나오고, 학생이 눌러서 돌려요
   const startMissionRoulette = (cell) => {
-    const finalKey = MISSION_BAG[Math.floor(Math.random() * MISSION_BAG.length)];
-    const finalIdx = MISSION_TYPES.findIndex((m) => m.key === finalKey);
+    luckyRef.current = false;
+    setWheel({ cell, rot: wheelRot.current, spinning: false, result: null });
     setGameState('roulette');
-    let tick = 0;
-    setRoulette({ idx: 0, final: null });
-    const spin = setInterval(() => {
-      tick++;
-      setRoulette({ idx: tick % MISSION_TYPES.length, final: null });
-    }, 110);
+  };
+
+  const spinWheel = () => {
+    if (!wheel || wheel.spinning || wheel.result !== null) return;
+    const idx = Math.floor(Math.random() * WHEEL.length);
+    const target = (360 - (idx * WHEEL_SLICE + WHEEL_SLICE / 2)) % 360; // 고른 칸의 가운데가 위(▼)로
+    const cur = wheelRot.current;
+    const rot = cur + 360 * 5 + ((target - (cur % 360)) + 360) % 360;
+    wheelRot.current = rot;
+    setWheel({ ...wheel, rot, spinning: true });
+    const cell = wheel.cell;
     setTimeout(() => {
-      clearInterval(spin);
-      setRoulette({ idx: finalIdx, final: finalIdx });
+      setWheel((w) => (w ? { ...w, spinning: false, result: idx } : w));
+      const slice = WHEEL[idx];
+      const lucky = slice.key === 'lucky';
+      const key = lucky ? LUCKY_POOL[Math.floor(Math.random() * LUCKY_POOL.length)] : slice.key;
+      luckyRef.current = lucky;
+      if (lucky) speakText('Lucky!');
       setTimeout(() => {
-        setRoulette(null);
-        if (finalKey === 'speak') {
+        setWheel(null);
+        if (key === 'speak') {
           startSpeakingTask(cell);
         } else {
-          setMission(buildMission(cell, finalKey));
+          setMission({ ...buildMission(cell, key), lucky });
           setGameState('mission');
-          if (finalKey === 'listen') setTimeout(() => speakText(`${cell.question} ... ${cell.answer}`), 400);
-          if (finalKey === 'choose' || finalKey === 'order') setTimeout(() => speakText(cell.question), 400);
+          if (key === 'listen') setTimeout(() => speakText(`${cell.question} ... ${cell.answer}`), 400);
+          else setTimeout(() => speakText(cell.question), 400);
         }
-      }, 1100);
-    }, 1400);
+      }, lucky ? 1800 : 1200);
+    }, 3300);
   };
 
   // 미션 끝 → 성공하면 코인 +1, 그리고 AI 차례
   const finishMission = (success) => {
     if (success) {
-      setCoins((c) => c + 1);
-      setToast('🪙 미션 성공! 코인 +1');
+      const gain = luckyRef.current ? 2 : 1;
+      setCoins((c) => c + gain);
+      setToast(`🪙 미션 성공! 코인 +${gain}${gain === 2 ? ' 🍀' : ''}`);
     }
     setTimeout(() => {
       setMission(null);
@@ -1005,6 +1067,17 @@ export default function App() {
       speakText(ans);
       finishMission(true);
     } else failOrRetry(m, ans);
+  };
+
+  const pickBlank = (w) => {
+    const m = mission;
+    if (!m || m.done) return;
+    const right = m.segs.find((x) => x.type === 'blank' && x.idx === m.targetIdx).core;
+    if (w === right) {
+      setMission({ ...m, done: 'ok' });
+      speakText(m.cell.answer);
+      finishMission(true);
+    } else failOrRetry(m, w);
   };
 
   const pickChip = (chip) => {
@@ -1127,8 +1200,9 @@ export default function App() {
 
     if (isCorrect) {
       awardStar(task.cell); // ⭐ 정확히 말하고 통과하면 별 획득
-      setCoins((c) => c + 1); // 🪙 미션 성공 코인
-      setFeedback('Excellent! 정답입니다! 🎉 ⭐ 🪙+1 (AI 턴으로 넘어갑니다)');
+      const gain = luckyRef.current ? 2 : 1; // 🪙 미션 성공 코인 (🍀 럭키면 2개)
+      setCoins((c) => c + gain);
+      setFeedback(`Excellent! 정답입니다! 🎉 ⭐ 🪙+${gain} (AI 턴으로 넘어갑니다)`);
       speakText('Excellent!');
       setTimeout(() => {
         setGameState('playing');
@@ -1164,11 +1238,14 @@ export default function App() {
     setCurrentTask({ cell, question, answer });
 
     const endAI = () => {
-      setAiSpeechText('AI 차례 끝! 이제 내 차례!');
+      // 🤖 AI 미션 결과: 4번 중 3번쯤 성공해서 코인을 모아요
+      const ok = Math.random() < 0.75;
+      if (ok) setAiCoins((c) => c + 1);
+      setAiSpeechText(ok ? '🤖 AI 미션 성공! 🪙 +1' : '🤖 앗, AI가 틀렸어요! 😅');
       setTimeout(() => {
         setGameState('playing');
         setTurn('player');
-      }, 1500);
+      }, 1700);
     };
 
     setTimeout(() => {
@@ -1349,9 +1426,10 @@ export default function App() {
     setBoardWritingMode(false);
     setWritingCellIds(new Set());
     setAttemptCount(0);
-    setRoulette(null);
+    setWheel(null);
     setMission(null);
     setCoins(0);
+    setAiCoins(0);
     setSuperPicker(false);
   };
 
@@ -1653,8 +1731,8 @@ export default function App() {
           </div>
 
           <div className="w-1/3 flex justify-center items-center gap-2 flex-wrap">
-            <div className="text-lg bg-yellow-100 text-yellow-800 border-2 border-yellow-400 px-4 py-2 rounded-xl font-black shadow-sm whitespace-nowrap" title="미션에 성공하면 코인을 받아요">
-              🪙 {coins}
+            <div className="text-base md:text-lg bg-yellow-100 text-yellow-800 border-2 border-yellow-400 px-3 py-2 rounded-xl font-black shadow-sm whitespace-nowrap" title="미션에 성공하면 코인을 받아요">
+              👦 🪙 {coins} <span className="text-yellow-400 mx-1">|</span> 🤖 🪙 {aiCoins}
             </div>
             {diceResult && !showDicePopup && (
               <div className="text-lg bg-cyan-100 text-cyan-900 border-2 border-cyan-300 px-6 py-2 rounded-xl font-black shadow-sm transition-all">
@@ -1891,8 +1969,8 @@ export default function App() {
               {[
                 { n: '1', c: 'bg-sky-100 border-sky-300 text-sky-800', t: '그림 칸을 눌러 질문·대답을 듣고 따라 말해요.' },
                 { n: '2', c: 'bg-cyan-100 border-cyan-300 text-cyan-800', t: '🎤 질문·대답을 직접 녹음하면 정확도(%)를 알려줘요.' },
-                { n: '3', c: 'bg-teal-100 border-teal-300 text-teal-800', t: '게임 시작! 그림 칸에 멈추면 🎰 미션 룰렛이 돌아요: 🎤 말하기 · 👂 듣고 그림 고르기 · 💬 대답 고르기 · 🧩 문장 만들기' },
-                { n: '🪙', c: 'bg-yellow-100 border-yellow-300 text-yellow-800', t: '미션에 성공하면 코인 1개! 코인 3개로 ⚡ 슈퍼 주사위를 쓰면 원하는 숫자만큼 움직여요.' },
+                { n: '3', c: 'bg-teal-100 border-teal-300 text-teal-800', t: '게임 시작! 그림 칸에 멈추면 🎡 미션 돌림판을 내가 눌러 돌려요: 🎤 말하기 · 👂 듣고 고르기 · 💬 대답 고르기 · 🧩 문장 만들기 · ✏️ 빈칸 채우기 · 🍀 럭키(코인 2배)' },
+                { n: '🪙', c: 'bg-yellow-100 border-yellow-300 text-yellow-800', t: '미션에 성공하면 코인 1개! 코인 3개로 ⚡ 슈퍼 주사위를 쓰면 원하는 숫자만큼 움직여요. 🤖 AI도 코인을 모아 슈퍼 주사위를 써요!' },
                 { n: '⬆️', c: 'bg-green-100 border-green-300 text-green-800', t: '초록 사다리 칸에 멈추면 적힌 칸으로 쭉 올라가요! 빨간 미끄럼틀 칸에 멈추면 적힌 칸으로 슝~ 내려가요.' },
                 { n: '🏁', c: 'bg-rose-100 border-rose-300 text-rose-800', t: 'FINISH 는 딱 맞게 도착해야 해요. 넘치면 남은 칸만큼 뒤로! 상대에게 잡히면 뒤로 3칸.' },
                 { n: '4', c: 'bg-amber-100 border-amber-300 text-amber-800', t: '정확히 말하고 통과하면 ⭐ 별 스티커를 모아요.' },
@@ -2332,34 +2410,88 @@ export default function App() {
         </div>
       )}
 
-      {/* 🎰 미션 룰렛 */}
-      {gameState === 'roulette' && roulette && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-[2rem] p-6 md:p-10 max-w-xl w-full text-center shadow-2xl border-8 border-fuchsia-400">
-            <h2 className="text-3xl font-black text-fuchsia-600 mb-6">🎰 미션 룰렛!</h2>
-            <div className="grid grid-cols-2 gap-3 md:gap-4">
-              {MISSION_TYPES.map((m, i) => {
-                const on = roulette.idx === i;
-                const fin = roulette.final === i;
-                return (
-                  <div
-                    key={m.key}
-                    className={`rounded-2xl p-4 border-4 transition-all duration-100 ${
-                      on ? `${m.color} text-white border-white scale-105 shadow-xl` : 'bg-slate-50 text-slate-400 border-slate-200'
-                    } ${fin ? 'animate-bounce ring-4 ring-yellow-300' : ''}`}
+      {/* 🎡 미션 돌림판 — 학생이 눌러서 돌려요 */}
+      {gameState === 'roulette' && wheel && (() => {
+        const R0 = 150;
+        const pt = (deg, r) => {
+          const rad = ((deg - 90) * Math.PI) / 180;
+          return [R0 + r * Math.cos(rad), R0 + r * Math.sin(rad)];
+        };
+        const res = wheel.result !== null ? WHEEL[wheel.result] : null;
+        return (
+          <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+            <div className="bg-gradient-to-b from-indigo-50 to-white rounded-[2rem] p-5 md:p-8 max-w-lg w-full text-center shadow-2xl border-8 border-fuchsia-400">
+              <h2 className="text-2xl md:text-3xl font-black text-fuchsia-600 mb-1">🎡 미션 돌림판!</h2>
+              <p className="font-bold text-slate-500 mb-3">{wheel.spinning ? '빙글빙글~ 무엇이 나올까요?' : res ? '' : '가운데 버튼을 눌러 돌려요!'}</p>
+
+              <div className="relative mx-auto w-[280px] h-[280px] md:w-[320px] md:h-[320px]">
+                {/* ▼ 바늘 */}
+                <div className="absolute left-1/2 -top-3 -translate-x-1/2 z-20 w-0 h-0 border-l-[16px] border-r-[16px] border-t-[30px] border-l-transparent border-r-transparent border-t-rose-600 drop-shadow-md" />
+                <svg
+                  viewBox="0 0 300 300"
+                  className="w-full h-full drop-shadow-xl"
+                  style={{
+                    transform: `rotate(${wheel.rot}deg)`,
+                    transition: wheel.spinning ? 'transform 3.2s cubic-bezier(0.15, 0.85, 0.2, 1)' : 'none',
+                  }}
+                >
+                  <circle cx="150" cy="150" r="149" fill="#7c3aed" />
+                  {WHEEL.map((w, i) => {
+                    const a0 = i * WHEEL_SLICE;
+                    const a1 = a0 + WHEEL_SLICE;
+                    const [x0, y0] = pt(a0, 138);
+                    const [x1, y1] = pt(a1, 138);
+                    const mid = a0 + WHEEL_SLICE / 2;
+                    const hit = res && wheel.result === i;
+                    return (
+                      <g key={i}>
+                        <path d={`M150 150 L${x0} ${y0} A138 138 0 0 1 ${x1} ${y1} Z`} fill={w.color} stroke="#fff" strokeWidth="3" opacity={res && !hit ? 0.45 : 1} />
+                        <g transform={`rotate(${mid} 150 150)`}>
+                          <text x="150" y="68" textAnchor="middle" dominantBaseline="middle" fontSize="36">{w.icon}</text>
+                        </g>
+                      </g>
+                    );
+                  })}
+                  {Array.from({ length: 16 }, (_, i) => {
+                    const [x, y] = pt(i * 22.5, 144);
+                    return <circle key={i} cx={x} cy={y} r="4" fill={i % 2 ? '#fde047' : '#fff'} className={wheel.spinning ? 'animate-pulse' : ''} />;
+                  })}
+                </svg>
+                <button
+                  onClick={spinWheel}
+                  disabled={wheel.spinning || wheel.result !== null}
+                  className={`absolute inset-0 m-auto w-[72px] h-[72px] md:w-20 md:h-20 rounded-full border-[5px] border-white font-black text-white text-lg shadow-[0_6px_0_0_rgba(0,0,0,0.25)] z-10 transition-all ${
+                    wheel.spinning || wheel.result !== null ? 'bg-slate-400' : 'bg-gradient-to-b from-rose-400 to-rose-600 hover:scale-105 active:translate-y-1 animate-pulse'
+                  }`}
+                >
+                  {wheel.spinning ? '🌀' : wheel.result !== null ? '⭐' : 'START!'}
+                </button>
+              </div>
+
+              {/* 돌림판 그림 설명 */}
+              <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+                {WHEEL.filter((w, i, arr) => arr.findIndex((x) => x.key === w.key) === i).map((w) => (
+                  <span
+                    key={w.key}
+                    className="text-xs md:text-sm font-black text-white px-2.5 py-1 rounded-full shadow-sm"
+                    style={{ backgroundColor: w.color }}
                   >
-                    <div className="text-4xl md:text-5xl">{m.icon}</div>
-                    <div className="font-black text-base md:text-xl mt-1">{m.name}</div>
-                  </div>
-                );
-              })}
+                    {w.icon} {w.label}
+                  </span>
+                ))}
+              </div>
+
+              <div className="h-12 mt-2 flex items-center justify-center">
+                {res && (
+                  <p className="text-2xl md:text-3xl font-black text-fuchsia-700 animate-bounce">
+                    {res.icon} {res.key === 'lucky' ? '럭키! 성공하면 코인 2배!' : `${res.label}!`}
+                  </p>
+                )}
+              </div>
             </div>
-            <p className="mt-6 text-lg font-black text-slate-600 h-7">
-              {roulette.final !== null ? `${MISSION_TYPES[roulette.final].icon} ${MISSION_TYPES[roulette.final].desc}` : '두구두구두구...'}
-            </p>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 👂 💬 🧩 미션 */}
       {gameState === 'mission' && mission && (() => {
@@ -2371,8 +2503,53 @@ export default function App() {
               <div className="flex items-center justify-center gap-2 mb-3">
                 <span className={`${info.color} text-white font-black px-4 py-1 rounded-full text-lg`}>{info.icon} {info.name}</span>
                 <span className={`text-sm font-black px-3 py-1 rounded-xl border-2 ${UNIT_COLORS[c.unit] || ''}`}>{c.unit}</span>
+                {mission.lucky && <span className="text-sm font-black px-3 py-1 rounded-xl bg-green-100 border-2 border-green-400 text-green-700">🍀 코인 ×2</span>}
               </div>
               <p className="font-bold text-slate-500 mb-4">{info.desc}</p>
+
+              {mission.type === 'blank' && (
+                <>
+                  <div className="flex items-center justify-center gap-4 mb-4">
+                    <CellImage src={c.image} alt="" fallbackEmoji={c.emoji} className="w-28 h-28 md:w-36 md:h-36 object-contain" fallbackClass="text-7xl" />
+                    <div className="text-left">
+                      <p className="text-xs font-black text-blue-500">Question</p>
+                      <p className="text-2xl md:text-3xl font-black text-slate-800">{c.question}</p>
+                      <button onClick={() => speakText(c.question)} className="mt-2 text-sm font-black text-blue-700 bg-blue-100 border border-blue-300 px-3 py-1 rounded-full">🔊 질문 듣기</button>
+                    </div>
+                  </div>
+                  <div className="bg-rose-50 border-4 border-rose-200 rounded-2xl p-4 mb-4 text-2xl md:text-3xl font-black text-slate-800">
+                    {mission.segs.map((g, i) => {
+                      if (g.type !== 'blank') return <span key={i}>{g.text}</span>;
+                      if (g.idx !== mission.targetIdx) return <span key={i}>{`${g.pre}${g.core}${g.post}`}</span>;
+                      return (
+                        <span key={i}>
+                          {g.pre}
+                          {mission.done ? (
+                            <span className="text-green-600 underline decoration-green-400 decoration-4">{g.core}</span>
+                          ) : (
+                            <span className="inline-block min-w-[4ch] border-b-4 border-rose-400 mx-1 text-rose-300">?</span>
+                          )}
+                          {g.post}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-3 justify-center">
+                    {mission.options.map((w) => (
+                      <button
+                        key={w}
+                        onClick={() => pickBlank(w)}
+                        disabled={!!mission.done}
+                        className={`text-2xl font-black px-5 py-2 rounded-xl border-b-4 transition-all ${
+                          mission.wrong === w ? 'bg-slate-100 text-slate-300 border-slate-200 line-through' : 'bg-rose-500 text-white border-rose-700 hover:bg-rose-400 active:translate-y-1 active:border-b-0'
+                        }`}
+                      >
+                        {w}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
 
               {mission.type === 'listen' && (
                 <>
@@ -2477,7 +2654,7 @@ export default function App() {
               )}
 
               <div className="h-12 mt-4 flex items-center justify-center">
-                {mission.done === 'ok' && <p className="text-2xl font-black text-green-600 animate-bounce">🎉 Excellent! 🪙 +1</p>}
+                {mission.done === 'ok' && <p className="text-2xl font-black text-green-600 animate-bounce">🎉 Excellent! 🪙 +{mission.lucky ? 2 : 1}</p>}
                 {mission.done === 'fail' && <p className="text-xl font-black text-amber-600">정답을 확인해요! 다음엔 할 수 있어요 💪</p>}
                 {!mission.done && mission.tries === 1 && <p className="text-xl font-black text-rose-500">앗! 한 번 더 해볼까요? 🙂</p>}
               </div>
