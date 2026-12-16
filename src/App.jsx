@@ -448,6 +448,55 @@ const pickWritingCells = (board, selectedUnits) => {
   return out;
 };
 
+// --- 🎰 미션 룰렛 ----------------------------------------------------
+// 그림칸에 멈추면 룰렛이 돌아 4가지 미션 중 하나가 나와요. (말하기가 조금 더 자주 나와요)
+const MISSION_TYPES = [
+  { key: 'speak', icon: '🎤', name: '말하기', desc: '질문을 듣고 영어로 대답해요', color: 'bg-sky-500' },
+  { key: 'listen', icon: '👂', name: '듣고 그림 고르기', desc: '문장을 잘 듣고 알맞은 그림을 골라요', color: 'bg-emerald-500' },
+  { key: 'choose', icon: '💬', name: '대답 고르기', desc: '그림을 보고 알맞은 대답을 골라요', color: 'bg-amber-500' },
+  { key: 'order', icon: '🧩', name: '문장 만들기', desc: '낱말 카드를 순서대로 눌러 문장을 만들어요', color: 'bg-violet-500' },
+];
+const MISSION_BAG = ['speak', 'speak', 'listen', 'choose', 'order'];
+// 슈퍼 주사위(원하는 숫자 고르기)에 필요한 코인 수
+const SUPER_DICE_COST = 3;
+
+const mixUp = (arr) => {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+// 문장 만들기용: 대답 중 6낱말 이하의 문장 하나 (예: "No, I don't. I don't have a lunch box." → "I don't have a lunch box.")
+const pickSentence = (answer) => {
+  const parts = (answer.match(/[^.!?]+[.!?]/g) || [answer]).map((x) => x.trim());
+  const short = parts.filter((x) => x.split(/\s+/).length <= 6);
+  return short.length ? short[short.length - 1] : parts[0];
+};
+
+const buildMission = (cell, type) => {
+  const pool = UNIT_POOLS[cell.unit] || [];
+  const base = { type, cell, tries: 0, done: null, wrong: null, picked: [] };
+  if (type === 'listen') {
+    const others = mixUp(pool.filter((x) => x.image !== cell.image)).slice(0, 2);
+    return { ...base, options: mixUp([cell, ...others]) };
+  }
+  if (type === 'choose') {
+    const others = mixUp([...new Set(pool.map((x) => x.answer))].filter((a) => a !== cell.answer)).slice(0, 2);
+    return { ...base, options: mixUp([cell.answer, ...others]) };
+  }
+  if (type === 'order') {
+    const sentence = pickSentence(cell.answer);
+    const words = sentence.split(/\s+/).map((w, id) => ({ id, w }));
+    let chips = mixUp(words);
+    for (let k = 0; k < 6 && words.length > 1 && chips.every((c, i) => c.id === i); k++) chips = mixUp(words);
+    return { ...base, sentence, chips };
+  }
+  return base;
+};
+
 // --- 별 스티커 로컬 저장 --------------------------------------------
 const STAR_KEY = 'boardgame_stars_v2';
 
@@ -514,6 +563,12 @@ export default function App() {
   const [attemptCount, setAttemptCount] = useState(0); // 말하기 시도 횟수(3번 후 자동 통과)
 
   const [currentTask, setCurrentTask] = useState(null);
+
+  // 🎰 미션 룰렛 · 🪙 코인 · ⚡ 슈퍼 주사위
+  const [roulette, setRoulette] = useState(null); // { idx, final }
+  const [mission, setMission] = useState(null);
+  const [coins, setCoins] = useState(0);
+  const [superPicker, setSuperPicker] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [spokenText, setSpokenText] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -724,7 +779,7 @@ export default function App() {
     }, 1550);
   };
 
-  const handlePlayerTurn = () => {
+  const handlePlayerTurn = (forcedDice = null) => {
     if ('speechSynthesis' in window) {
       window.speechSynthesis.speak(new SpeechSynthesisUtterance(''));
     }
@@ -735,9 +790,17 @@ export default function App() {
       return;
     }
     setIsMoving(true);
-    const dice = rollDice();
+    const dice = forcedDice || rollDice();
     const { newPos, bounceTo } = planMove(playerPos, dice);
     startDiceRoll('player', dice, newPos, bounceTo);
+  };
+
+  // ⚡ 슈퍼 주사위: 코인 3개로 원하는 숫자를 골라 이동
+  const useSuperDice = (n) => {
+    setSuperPicker(false);
+    setCoins((c) => c - SUPER_DICE_COST);
+    setToast(`⚡ 슈퍼 주사위! ${n}칸 이동`);
+    handlePlayerTurn(n);
   };
 
   const executeAiTurn = () => {
@@ -801,7 +864,7 @@ export default function App() {
 
     setIsMoving(false);
     if (who === 'player') {
-      startSpeakingTask(cell);
+      startMissionRoulette(cell);
     } else {
       startAiSpeakingTask(cell);
     }
@@ -869,6 +932,96 @@ export default function App() {
         color: 'text-blue-500 bg-blue-50 border-blue-400',
       };
     }
+  };
+
+  // 🎰 룰렛을 돌려 미션을 정해요
+  const startMissionRoulette = (cell) => {
+    const finalKey = MISSION_BAG[Math.floor(Math.random() * MISSION_BAG.length)];
+    const finalIdx = MISSION_TYPES.findIndex((m) => m.key === finalKey);
+    setGameState('roulette');
+    let tick = 0;
+    setRoulette({ idx: 0, final: null });
+    const spin = setInterval(() => {
+      tick++;
+      setRoulette({ idx: tick % MISSION_TYPES.length, final: null });
+    }, 110);
+    setTimeout(() => {
+      clearInterval(spin);
+      setRoulette({ idx: finalIdx, final: finalIdx });
+      setTimeout(() => {
+        setRoulette(null);
+        if (finalKey === 'speak') {
+          startSpeakingTask(cell);
+        } else {
+          setMission(buildMission(cell, finalKey));
+          setGameState('mission');
+          if (finalKey === 'listen') setTimeout(() => speakText(`${cell.question} ... ${cell.answer}`), 400);
+          if (finalKey === 'choose' || finalKey === 'order') setTimeout(() => speakText(cell.question), 400);
+        }
+      }, 1100);
+    }, 1400);
+  };
+
+  // 미션 끝 → 성공하면 코인 +1, 그리고 AI 차례
+  const finishMission = (success) => {
+    if (success) {
+      setCoins((c) => c + 1);
+      setToast('🪙 미션 성공! 코인 +1');
+    }
+    setTimeout(() => {
+      setMission(null);
+      setGameState('playing');
+      setTurn('ai');
+    }, 2200);
+  };
+
+  const failOrRetry = (m, wrong) => {
+    const tries = m.tries + 1;
+    if (tries >= 2) {
+      setMission({ ...m, tries, wrong, done: 'fail' });
+      speakText(m.cell.answer);
+      finishMission(false);
+    } else {
+      setMission({ ...m, tries, wrong, picked: [] });
+      speakText('Try again!');
+    }
+  };
+
+  const pickListen = (opt) => {
+    const m = mission;
+    if (!m || m.done) return;
+    if (opt.image === m.cell.image) {
+      setMission({ ...m, done: 'ok' });
+      speakText('Excellent!');
+      finishMission(true);
+    } else failOrRetry(m, opt.image);
+  };
+
+  const pickChoose = (ans) => {
+    const m = mission;
+    if (!m || m.done) return;
+    if (ans === m.cell.answer) {
+      setMission({ ...m, done: 'ok' });
+      speakText(ans);
+      finishMission(true);
+    } else failOrRetry(m, ans);
+  };
+
+  const pickChip = (chip) => {
+    const m = mission;
+    if (!m || m.done || m.picked.some((c) => c.id === chip.id)) return;
+    speakText(chip.w.replace(/[.,!?]/g, ''), 0.9);
+    const picked = [...m.picked, chip];
+    if (picked.length < m.chips.length) {
+      setMission({ ...m, picked, wrong: null });
+      return;
+    }
+    const made = picked.map((c) => c.w).join(' ');
+    if (made === m.sentence) {
+      setMission({ ...m, picked, done: 'ok' });
+      setTimeout(() => speakText(m.sentence), 500);
+      finishMission(true);
+    } else failOrRetry({ ...m, picked }, made);
   };
 
   const startSpeakingTask = (cell) => {
@@ -974,7 +1127,8 @@ export default function App() {
 
     if (isCorrect) {
       awardStar(task.cell); // ⭐ 정확히 말하고 통과하면 별 획득
-      setFeedback('Excellent! 정답입니다! 🎉 ⭐ (AI 턴으로 넘어갑니다)');
+      setCoins((c) => c + 1); // 🪙 미션 성공 코인
+      setFeedback('Excellent! 정답입니다! 🎉 ⭐ 🪙+1 (AI 턴으로 넘어갑니다)');
       speakText('Excellent!');
       setTimeout(() => {
         setGameState('playing');
@@ -1010,11 +1164,11 @@ export default function App() {
     setCurrentTask({ cell, question, answer });
 
     const endAI = () => {
-      setAiSpeechText('AI 차례 끝! 이제 네가 주사위를 굴려서 정답을 말해봐!');
+      setAiSpeechText('AI 차례 끝! 이제 내 차례!');
       setTimeout(() => {
         setGameState('playing');
         setTurn('player');
-      }, 4000);
+      }, 1500);
     };
 
     setTimeout(() => {
@@ -1031,9 +1185,9 @@ export default function App() {
         const modelLine = cell.say === 'q' ? question : answer;
         setAiSpeechText(`"${modelLine}"`);
         speakText(modelLine);
-        setTimeout(endAI, 2500);
+        setTimeout(endAI, 2200);
       }
-    }, 1000);
+    }, 600);
   };
 
   const skipSpeaking = () => {
@@ -1195,6 +1349,10 @@ export default function App() {
     setBoardWritingMode(false);
     setWritingCellIds(new Set());
     setAttemptCount(0);
+    setRoulette(null);
+    setMission(null);
+    setCoins(0);
+    setSuperPicker(false);
   };
 
   const toggleBoardWriting = () => {
@@ -1494,7 +1652,10 @@ export default function App() {
             )}
           </div>
 
-          <div className="w-1/3 flex justify-center">
+          <div className="w-1/3 flex justify-center items-center gap-2 flex-wrap">
+            <div className="text-lg bg-yellow-100 text-yellow-800 border-2 border-yellow-400 px-4 py-2 rounded-xl font-black shadow-sm whitespace-nowrap" title="미션에 성공하면 코인을 받아요">
+              🪙 {coins}
+            </div>
             {diceResult && !showDicePopup && (
               <div className="text-lg bg-cyan-100 text-cyan-900 border-2 border-cyan-300 px-6 py-2 rounded-xl font-black shadow-sm transition-all">
                 {diceResult}
@@ -1508,8 +1669,22 @@ export default function App() {
                 내가 주사위 굴리기 버튼을 눌러서 시작해봅시다! 👇
               </div>
             )}
+            {turn === 'player' && !playerRest && (
+              <button
+                onClick={() => setSuperPicker(true)}
+                disabled={coins < SUPER_DICE_COST || isMoving || showDicePopup || actionPopup || catchEvent}
+                className={`mr-2 px-3 md:px-4 py-3 rounded-2xl font-black text-sm md:text-base transition-all border-2 whitespace-nowrap ${
+                  coins >= SUPER_DICE_COST && !isMoving && !showDicePopup && !actionPopup && !catchEvent
+                    ? 'bg-fuchsia-500 hover:bg-fuchsia-400 text-white border-fuchsia-600 shadow-[0_5px_0_0_rgba(162,28,175,1)] active:shadow-none active:translate-y-1 animate-pulse'
+                    : 'bg-slate-100 text-slate-400 border-slate-300 cursor-not-allowed'
+                }`}
+                title="코인 3개로 원하는 숫자를 골라 움직여요"
+              >
+                ⚡ 슈퍼 주사위 (🪙{SUPER_DICE_COST})
+              </button>
+            )}
             <button
-              onClick={handlePlayerTurn}
+              onClick={() => handlePlayerTurn()}
               disabled={(turn !== 'player' && !playerRest) || isMoving || showDicePopup || actionPopup || catchEvent}
               className={`px-8 py-3 rounded-2xl font-black text-white text-lg transition-all
                 ${
@@ -1716,7 +1891,8 @@ export default function App() {
               {[
                 { n: '1', c: 'bg-sky-100 border-sky-300 text-sky-800', t: '그림 칸을 눌러 질문·대답을 듣고 따라 말해요.' },
                 { n: '2', c: 'bg-cyan-100 border-cyan-300 text-cyan-800', t: '🎤 질문·대답을 직접 녹음하면 정확도(%)를 알려줘요.' },
-                { n: '3', c: 'bg-teal-100 border-teal-300 text-teal-800', t: '게임 시작! 주사위를 굴려 도착한 칸의 문장을 말해요.' },
+                { n: '3', c: 'bg-teal-100 border-teal-300 text-teal-800', t: '게임 시작! 그림 칸에 멈추면 🎰 미션 룰렛이 돌아요: 🎤 말하기 · 👂 듣고 그림 고르기 · 💬 대답 고르기 · 🧩 문장 만들기' },
+                { n: '🪙', c: 'bg-yellow-100 border-yellow-300 text-yellow-800', t: '미션에 성공하면 코인 1개! 코인 3개로 ⚡ 슈퍼 주사위를 쓰면 원하는 숫자만큼 움직여요.' },
                 { n: '⬆️', c: 'bg-green-100 border-green-300 text-green-800', t: '초록 사다리 칸에 멈추면 적힌 칸으로 쭉 올라가요! 빨간 미끄럼틀 칸에 멈추면 적힌 칸으로 슝~ 내려가요.' },
                 { n: '🏁', c: 'bg-rose-100 border-rose-300 text-rose-800', t: 'FINISH 는 딱 맞게 도착해야 해요. 넘치면 남은 칸만큼 뒤로! 상대에게 잡히면 뒤로 3칸.' },
                 { n: '4', c: 'bg-amber-100 border-amber-300 text-amber-800', t: '정확히 말하고 통과하면 ⭐ 별 스티커를 모아요.' },
@@ -2152,6 +2328,183 @@ export default function App() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🎰 미션 룰렛 */}
+      {gameState === 'roulette' && roulette && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-[2rem] p-6 md:p-10 max-w-xl w-full text-center shadow-2xl border-8 border-fuchsia-400">
+            <h2 className="text-3xl font-black text-fuchsia-600 mb-6">🎰 미션 룰렛!</h2>
+            <div className="grid grid-cols-2 gap-3 md:gap-4">
+              {MISSION_TYPES.map((m, i) => {
+                const on = roulette.idx === i;
+                const fin = roulette.final === i;
+                return (
+                  <div
+                    key={m.key}
+                    className={`rounded-2xl p-4 border-4 transition-all duration-100 ${
+                      on ? `${m.color} text-white border-white scale-105 shadow-xl` : 'bg-slate-50 text-slate-400 border-slate-200'
+                    } ${fin ? 'animate-bounce ring-4 ring-yellow-300' : ''}`}
+                  >
+                    <div className="text-4xl md:text-5xl">{m.icon}</div>
+                    <div className="font-black text-base md:text-xl mt-1">{m.name}</div>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-6 text-lg font-black text-slate-600 h-7">
+              {roulette.final !== null ? `${MISSION_TYPES[roulette.final].icon} ${MISSION_TYPES[roulette.final].desc}` : '두구두구두구...'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 👂 💬 🧩 미션 */}
+      {gameState === 'mission' && mission && (() => {
+        const info = MISSION_TYPES.find((m) => m.key === mission.type);
+        const c = mission.cell;
+        return (
+          <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+            <div className="bg-white rounded-[2rem] p-5 md:p-8 max-w-2xl w-full text-center shadow-2xl border-8 border-fuchsia-400 max-h-[94vh] overflow-y-auto">
+              <div className="flex items-center justify-center gap-2 mb-3">
+                <span className={`${info.color} text-white font-black px-4 py-1 rounded-full text-lg`}>{info.icon} {info.name}</span>
+                <span className={`text-sm font-black px-3 py-1 rounded-xl border-2 ${UNIT_COLORS[c.unit] || ''}`}>{c.unit}</span>
+              </div>
+              <p className="font-bold text-slate-500 mb-4">{info.desc}</p>
+
+              {mission.type === 'listen' && (
+                <>
+                  <button
+                    onClick={() => speakText(`${c.question} ... ${c.answer}`)}
+                    className="mb-5 px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-white rounded-full font-black text-xl shadow-[0_5px_0_0_rgba(4,120,87,1)] active:shadow-none active:translate-y-1"
+                  >
+                    🔊 다시 듣기
+                  </button>
+                  <div className="grid grid-cols-3 gap-3">
+                    {mission.options.map((o) => {
+                      const right = mission.done && o.image === c.image;
+                      const wrong = mission.wrong === o.image;
+                      return (
+                        <button
+                          key={o.image}
+                          onClick={() => pickListen(o)}
+                          className={`rounded-2xl border-4 p-2 bg-white transition-all hover:-translate-y-1 ${
+                            right ? 'border-green-500 ring-4 ring-green-300' : wrong ? 'border-rose-400 opacity-40' : 'border-slate-200 hover:border-emerald-400'
+                          }`}
+                        >
+                          <CellImage src={o.image} alt="" fallbackEmoji={o.emoji} className="w-full aspect-square object-contain" fallbackClass="text-6xl aspect-square" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {mission.type === 'choose' && (
+                <>
+                  <div className="flex items-center justify-center gap-4 mb-4">
+                    <CellImage src={c.image} alt="" fallbackEmoji={c.emoji} className="w-32 h-32 md:w-40 md:h-40 object-contain" fallbackClass="text-7xl" />
+                    <div className="text-left">
+                      <p className="text-xs font-black text-blue-500">Question</p>
+                      <p className="text-2xl md:text-3xl font-black text-slate-800">{c.question}</p>
+                      <button onClick={() => speakText(c.question)} className="mt-2 text-sm font-black text-blue-700 bg-blue-100 border border-blue-300 px-3 py-1 rounded-full">🔊 질문 듣기</button>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {mission.options.map((a) => {
+                      const right = mission.done && a === c.answer;
+                      const wrong = mission.wrong === a;
+                      return (
+                        <button
+                          key={a}
+                          onClick={() => pickChoose(a)}
+                          className={`w-full text-xl md:text-2xl font-black py-3 px-4 rounded-2xl border-4 transition-all ${
+                            right ? 'bg-green-100 border-green-500 text-green-800' : wrong ? 'bg-rose-50 border-rose-300 text-rose-300 line-through' : 'bg-amber-50 border-amber-300 text-slate-800 hover:bg-amber-100'
+                          }`}
+                        >
+                          {a}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {mission.type === 'order' && (
+                <>
+                  <div className="flex items-center justify-center gap-4 mb-3">
+                    <CellImage src={c.image} alt="" fallbackEmoji={c.emoji} className="w-28 h-28 md:w-32 md:h-32 object-contain" fallbackClass="text-7xl" />
+                    <div className="text-left">
+                      <p className="text-xs font-black text-blue-500">Question</p>
+                      <p className="text-2xl md:text-3xl font-black text-slate-800">{c.question}</p>
+                      <button onClick={() => speakText(c.question)} className="mt-2 text-sm font-black text-blue-700 bg-blue-100 border border-blue-300 px-3 py-1 rounded-full">🔊 질문 듣기</button>
+                    </div>
+                  </div>
+                  <div className={`min-h-[64px] rounded-2xl border-4 border-dashed p-3 mb-4 flex flex-wrap gap-2 justify-center items-center ${mission.done === 'ok' ? 'border-green-400 bg-green-50' : 'border-violet-300 bg-violet-50'}`}>
+                    {mission.done === 'fail' ? (
+                      <span className="text-2xl font-black text-green-700">{mission.sentence}</span>
+                    ) : mission.picked.length ? (
+                      mission.picked.map((p) => (
+                        <span key={p.id} className="text-2xl font-black text-slate-800 bg-white border-2 border-violet-300 rounded-xl px-3 py-1">{p.w}</span>
+                      ))
+                    ) : (
+                      <span className="text-slate-400 font-bold">낱말 카드를 순서대로 눌러요 👇</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2 justify-center">
+                    {mission.chips.map((ch) => {
+                      const used = mission.picked.some((p) => p.id === ch.id);
+                      return (
+                        <button
+                          key={ch.id}
+                          onClick={() => pickChip(ch)}
+                          disabled={used || !!mission.done}
+                          className={`text-2xl font-black px-4 py-2 rounded-xl border-b-4 transition-all ${
+                            used ? 'bg-slate-100 text-slate-300 border-slate-200' : 'bg-violet-500 text-white border-violet-700 hover:bg-violet-400 active:translate-y-1 active:border-b-0'
+                          }`}
+                        >
+                          {ch.w}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {!mission.done && mission.picked.length > 0 && (
+                    <button onClick={() => setMission({ ...mission, picked: [] })} className="mt-3 text-sm font-black text-slate-500 bg-slate-100 px-4 py-1 rounded-full">↩️ 다시 놓기</button>
+                  )}
+                </>
+              )}
+
+              <div className="h-12 mt-4 flex items-center justify-center">
+                {mission.done === 'ok' && <p className="text-2xl font-black text-green-600 animate-bounce">🎉 Excellent! 🪙 +1</p>}
+                {mission.done === 'fail' && <p className="text-xl font-black text-amber-600">정답을 확인해요! 다음엔 할 수 있어요 💪</p>}
+                {!mission.done && mission.tries === 1 && <p className="text-xl font-black text-rose-500">앗! 한 번 더 해볼까요? 🙂</p>}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ⚡ 슈퍼 주사위 숫자 고르기 */}
+      {superPicker && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[65] p-4 backdrop-blur-sm" onClick={() => setSuperPicker(false)}>
+          <div className="bg-white rounded-[2rem] p-6 md:p-8 max-w-md w-full text-center shadow-2xl border-8 border-fuchsia-400" onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-3xl font-black text-fuchsia-600 mb-2">⚡ 슈퍼 주사위</h2>
+            <p className="font-bold text-slate-500 mb-5">코인 {SUPER_DICE_COST}개로 원하는 숫자를 골라요! 사다리 칸을 노려 볼까요? 🟩</p>
+            <div className="grid grid-cols-3 gap-3">
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <button
+                  key={n}
+                  onClick={() => useSuperDice(n)}
+                  className="text-4xl font-black py-4 rounded-2xl bg-fuchsia-50 border-4 border-fuchsia-300 text-fuchsia-700 hover:bg-fuchsia-100 active:translate-y-1"
+                >
+                  {n}
+                  <span className="block text-xs font-bold text-slate-400">→ {(() => { const m = planMove(playerPos, n); return m.bounceTo ?? m.newPos; })()}번</span>
+                </button>
+              ))}
+            </div>
+            <button onClick={() => setSuperPicker(false)} className="mt-5 text-slate-500 font-black bg-slate-100 px-5 py-2 rounded-full">취소</button>
           </div>
         </div>
       )}
